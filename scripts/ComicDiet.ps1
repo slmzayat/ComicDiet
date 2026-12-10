@@ -245,14 +245,14 @@ $LblTitle.Text      = "ComicDiet"
 $LblTitle.Font      = [System.Drawing.Font]::new("Segoe UI", 18, [System.Drawing.FontStyle]::Bold)
 $LblTitle.ForeColor = $ClrMauve
 $LblTitle.AutoSize  = $true
-$LblTitle.Location  = [System.Drawing.Point]::new(16, 8)
+$LblTitle.Location  = [System.Drawing.Point]::new(16 - 5, 8)   # -5: bold 18pt text has a built-in left bearing
 
 $LblSub             = [System.Windows.Forms.Label]::new()
 $LblSub.Text        = "Comic Archive Optimizer"
 $LblSub.Font        = $FontUI
 $LblSub.ForeColor   = $ClrSubtext0
 $LblSub.AutoSize    = $true
-$LblSub.Location    = [System.Drawing.Point]::new(164, 20)
+$LblSub.Location    = [System.Drawing.Point]::new($LblTitle.Left + $LblTitle.PreferredWidth + 14, 21)   # baseline-aligned with the title
 
 $PanelTop.Controls.AddRange(@($LblTitle, $LblSub))
 
@@ -272,7 +272,7 @@ $LblSourceCaption.Text      = "Source"
 $LblSourceCaption.Font      = $FontSmall
 $LblSourceCaption.ForeColor = $ClrSubtext0
 $LblSourceCaption.AutoSize  = $true
-$LblSourceCaption.Location  = [System.Drawing.Point]::new(16, 6)
+$LblSourceCaption.Location  = [System.Drawing.Point]::new(16 - 3, 6)   # -3: label text has a left bearing; this aligns the glyphs with the box edge
 
 $TxtSource                  = [System.Windows.Forms.TextBox]::new()
 $TxtSource.PlaceholderText  = "Drop folders or comic archives here, or click Browse..."
@@ -306,7 +306,7 @@ $LblHelper.Text             = "Optimized archives are saved to an 'Optimized Com
 $LblHelper.Font             = $FontSmall
 $LblHelper.ForeColor        = $ClrSubtext0
 $LblHelper.AutoSize         = $true
-$LblHelper.Location         = [System.Drawing.Point]::new(16, 54)
+$LblHelper.Location         = [System.Drawing.Point]::new(16 - 3, 54)
 
 # Folder picker (option A: Browse stays folder-only; files via drag-and-drop)
 $BtnBrowse.Add_Click({
@@ -333,10 +333,15 @@ $TxtSource.Add_TextChanged({
 })
 
 # Resize: stretch textbox, pin browse button
-$PanelFolder.Add_Resize({
+# A single-line TextBox ignores a set Height (it follows the font), so the
+# button is matched to the box instead of the other way round.
+function Sync-BrowseLayout {
     $TxtSource.Width  = $PanelFolder.Width - 16 - 90 - 16 - 8
     $BtnBrowse.Left   = $PanelFolder.Width - 90 - 16
-})
+    $BtnBrowse.Height = $TxtSource.Height
+    $BtnBrowse.Top    = $TxtSource.Top
+}
+$PanelFolder.Add_Resize({ Sync-BrowseLayout })
 
 $PanelFolder.Controls.AddRange(@($LblSourceCaption, $TxtSource, $BtnBrowse, $LblHelper))
 
@@ -444,7 +449,7 @@ $LblLogHeader.Text        = "Log"
 $LblLogHeader.Font        = $FontSmall
 $LblLogHeader.ForeColor   = $ClrSubtext0
 $LblLogHeader.AutoSize    = $true
-$LblLogHeader.Location    = [System.Drawing.Point]::new(12, 7)
+$LblLogHeader.Location    = [System.Drawing.Point]::new(16 - 3, 7)
 
 $BtnClear                 = [System.Windows.Forms.Button]::new()
 $BtnClear.Text            = "Clear Log"
@@ -457,13 +462,13 @@ $BtnClear.FlatAppearance.BorderSize  = 1
 $BtnClear.Height          = 22
 $BtnClear.Width           = 80
 $BtnClear.Anchor          = "Right,Top"
-$BtnClear.Location        = [System.Drawing.Point]::new(700, 3)
+$BtnClear.Location        = [System.Drawing.Point]::new(688, 3)
 $BtnClear.Cursor          = "Hand"
 Initialize-FlatButton -Button $BtnClear -Hover $ClrSurface1 -Pressed $ClrOverlay0
 $BtnClear.Enabled         = $false   # disabled until log has content
 $BtnClear.Add_Click({ $TxtLog.Clear(); $BtnClear.Enabled = $false })
 
-$PanelLogHeader.Add_Resize({ $BtnClear.Left = $PanelLogHeader.Width - 80 - 8 })
+$PanelLogHeader.Add_Resize({ $BtnClear.Left = $PanelLogHeader.Width - 80 - 16 })   # same 16px right margin as Browse and Optimize
 $PanelLogHeader.Controls.AddRange(@($LblLogHeader, $BtnClear))
 
 # -------------------------------------------------------------------------
