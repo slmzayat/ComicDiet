@@ -12,7 +12,7 @@
 
     Does NOT remove:
       - 7-Zip and PowerShell 7 (system-wide; other tools may use them)
-      - The execution policy (a per-user setting other scripts may rely on)
+      (Setup no longer changes the execution policy, so there is nothing to revert.)
 
     Safe to re-run: every step checks state before acting.
 .EXAMPLE

@@ -121,6 +121,32 @@ function Read-YesNo {
     return [bool]($answer -match '^\s*[Yy]')
 }
 
+function Test-RecycleBinSupported {
+    <#
+    .SYNOPSIS
+        $true when a delete of this path really goes to the Recycle Bin.
+    .DESCRIPTION
+        Network shares (UNC or mapped) and removable drives have no Recycle Bin:
+        Windows deletes there permanently, with no error. Only fixed local drives
+        are treated as safe.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    try {
+        $full = [System.IO.Path]::GetFullPath($Path)
+        if ($full.StartsWith('\\')) { return $false }
+        $root = [System.IO.Path]::GetPathRoot($full)
+        return ([System.IO.DriveInfo]::new($root).DriveType -eq [System.IO.DriveType]::Fixed)
+    } catch {
+        return $false
+    }
+}
+
 function Test-ExitCode {
     <#
     .SYNOPSIS

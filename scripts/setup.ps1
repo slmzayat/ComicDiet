@@ -6,7 +6,7 @@
     Run once after cloning or downloading ComicDiet. Safe to re-run; every step is idempotent.
 
       1. Relaunches in PowerShell 7 (installing it via winget when missing).
-      2. Sets the CurrentUser execution policy to RemoteSigned if it is more restrictive.
+      2. Leaves your execution policy alone (ComicDiet's launchers bypass it per process).
       3. Unblocks the .ps1 files (needed after a ZIP download).
       4. Installs 7-Zip via winget when missing.
       5. Downloads cjpegli.exe from the newest libjxl release that still ships it,
@@ -144,21 +144,11 @@ $IconLocation = if (Test-Path -LiteralPath $CustomIcon) { "$CustomIcon,0" } else
 Write-Header
 
 # -------------------------------------------------------------------------
-# Step 1: execution policy (CurrentUser)
+# Step 1: execution policy (deliberately not modified: every launcher passes
+# -ExecutionPolicy Bypass for its own process, so a persistent change is not needed
+# and would weaken a stricter policy such as AllSigned)
 # -------------------------------------------------------------------------
-Write-Step -Level Info -Label 'Execution policy...'
-try {
-    $policy = Get-ExecutionPolicy -Scope CurrentUser
-    if ($policy -in 'RemoteSigned', 'Unrestricted', 'Bypass') {
-        Write-Step -Level OK -Label 'Execution policy' -Detail "Already $policy (CurrentUser)"
-    } else {
-        Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
-        Write-Step -Level OK -Label 'Execution policy' -Detail 'Set to RemoteSigned (CurrentUser)'
-    }
-} catch {
-    Write-Step -Level Warn -Label 'Execution policy' -Detail 'Could not be set automatically. Run manually if needed:'
-    Write-Indent 'Set-ExecutionPolicy RemoteSigned -Scope CurrentUser'
-}
+Write-Step -Level OK -Label 'Execution policy' -Detail 'Left unchanged (launchers bypass it per process only)'
 
 # -------------------------------------------------------------------------
 # Step 2: unblock downloaded scripts (removes the Zone.Identifier stream)

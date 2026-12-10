@@ -16,7 +16,7 @@ Double-click **`Install.bat`** in the cloned folder. Setup is safe to re-run and
 
 ## Use
 
-Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside the source. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep Originals** to preserve them.
+Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside the source. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep Originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. On network shares and removable drives, which have no Recycle Bin, originals are always kept.
 
 ## What it does to images
 

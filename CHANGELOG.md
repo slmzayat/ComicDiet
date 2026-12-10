@@ -3,6 +3,17 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- A genuine page named `*_opt.jpg` could be deleted from an archive, and `x.jpg` + `x.png` in one archive could race on a shared temp file. Temp files now have a unique, tool-specific name.
+- Originals are no longer recycled unless the new `.cbz` passes `7z t` and contains the expected number of files.
+- Output is written to `name.cbz.part` and renamed only when verified; leftover `.part` files and `scripts\Temp` folders from killed runs (older than 24h) are cleaned up at startup.
+- Originals on network shares and removable drives (no Recycle Bin, so a delete would be permanent) are kept and reported.
+
+### Changed
+- Setup no longer changes your PowerShell execution policy (it could loosen `AllSigned`/`Restricted`, and the launchers bypass it per process anyway).
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

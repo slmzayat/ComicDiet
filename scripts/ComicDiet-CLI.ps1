@@ -89,6 +89,7 @@ $JunkFileName       = [System.Collections.Generic.HashSet[string]]::new(
 
 # Required for Recycle Bin deletes via Microsoft.VisualBasic.FileIO.FileSystem
 Add-Type -AssemblyName Microsoft.VisualBasic
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 # --- Tool discovery ---------------------------------------------------------
 if (-not $DryRun) {
@@ -173,7 +174,7 @@ if ($DryRun) {
     if ($KeepOriginals) {
         Write-Host "${CtpOverlay0}[*] Originals would be preserved (-KeepOriginals).${Reset}"
     } else {
-        Write-Host "${CtpYellow}[*] Originals would be moved to Recycle Bin upon successful conversion.${Reset}"
+        Write-Host "${CtpYellow}[*] Originals would be moved to Recycle Bin upon successful conversion (kept on network/removable drives).${Reset}"
     }
     Write-Host ''
     foreach ($archive in $Archives) {
@@ -188,6 +189,18 @@ New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $ErrorLogPath = Join-Path $OutputDir 'ComicDiet_Errors.log'
 $BaseTemp     = Join-Path $PSScriptRoot 'Temp'
 
+# A killed run (window closed, Ctrl+C) never reaches its cleanup. Sweep what it left
+# behind; the 24h cutoff keeps a run that is still going in another window safe.
+$StaleCutoff = [datetime]::Now.AddHours(-24)
+if (Test-Path -LiteralPath $BaseTemp -PathType Container) {
+    Get-ChildItem -LiteralPath $BaseTemp -Directory -Force |
+        Where-Object { $_.LastWriteTime -lt $StaleCutoff } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+Get-ChildItem -LiteralPath $OutputDir -Filter '*.cbz.part' -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -lt $StaleCutoff } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
 $TotalOriginalBytes  = 0L
 $TotalOptimizedBytes = 0L
 $Counter             = 0
@@ -195,6 +208,7 @@ $SuccessCount        = 0
 $FailCount           = 0
 $TrashCount          = 0
 $TrashFailures       = 0
+$RecycleSkipped      = 0
 $SuccessfulOriginals = [System.Collections.Generic.List[string]]::new()
 $FailedArchives      = [System.Collections.Generic.List[pscustomobject]]::new()
 $Clock               = [System.Diagnostics.Stopwatch]::StartNew()
@@ -288,6 +302,9 @@ function Write-ComicDietSummary {
     if ($script:TrashCount -gt 0) {
         Write-Host "${CtpYellow} Originals Recycled: $script:TrashCount (Recycle Bin)${Reset}"
     }
+    if ($script:RecycleSkipped -gt 0) {
+        Write-Host "${CtpYellow} Originals Kept  : $script:RecycleSkipped (drive has no Recycle Bin)${Reset}"
+    }
     if ($script:TrashFailures -gt 0) {
         Write-Host "${CtpRed} Recycle Failures : $script:TrashFailures${Reset}"
     }
@@ -319,10 +336,11 @@ try {
         $cleanName    = Get-CleanName $archive.BaseName
         $finalOutPath = Join-Path $OutputDir "$cleanName.cbz"
         $collision    = 1
-        while (Test-Path -LiteralPath $finalOutPath) {
+        while ((Test-Path -LiteralPath $finalOutPath) -or (Test-Path -LiteralPath "$finalOutPath.part")) {
             $finalOutPath = Join-Path $OutputDir "${cleanName}_${collision}.cbz"
             $collision++
         }
+        $partPath = "$finalOutPath.part"
 
         $imageErrors = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
@@ -368,7 +386,10 @@ try {
             $images | ForEach-Object -Parallel {
                 $img      = $_
                 $ext      = $img.Extension.ToLowerInvariant()
-                $outFile  = Join-Path $img.DirectoryName "$($img.BaseName)_opt.jpg"
+                # Unique per image: two images sharing a base name (x.jpg and x.png) must not
+                # share a temp file, and the name must never match a real page in the archive.
+                $tmpTag   = [guid]::NewGuid().ToString('N').Substring(0, 8)
+                $outFile  = Join-Path $img.DirectoryName "$($img.BaseName).cdtmp-$tmpTag.jpg"
                 $counter  = $using:doneCounter
                 $total    = $using:totalImages
                 $errors   = $using:imageErrors
@@ -460,15 +481,32 @@ try {
                 Write-ErrorLog -Line $logLines
             }
 
-            # Defensive sweep: no _opt.jpg leftovers may reach the repack (AV can lock fresh files).
-            Get-ChildItem -LiteralPath $tempDir -Filter '*_opt.jpg' -Recurse -File -ErrorAction SilentlyContinue |
+            # Defensive sweep: no temp encoder leftovers may reach the repack (AV can lock fresh files).
+            # The pattern is unique to this tool, so genuine pages are never touched.
+            Get-ChildItem -LiteralPath $tempDir -Filter '*.cdtmp-*.jpg' -Recurse -File -Force -ErrorAction SilentlyContinue |
                 Remove-Item -Force -ErrorAction SilentlyContinue
 
             # Stage 5: repack as a stored (uncompressed) zip; images are already compressed.
+            # Written to name.cbz.part and renamed only after verification, so a killed run
+            # never leaves a half-written file that looks like a finished .cbz.
+            $expectedFiles = @(Get-ChildItem -LiteralPath $tempDir -File -Recurse -Force).Count
+            if ($expectedFiles -eq 0) { throw 'Archive contained no files.' }
+
             Write-Host "${CtpLavender}[$percentage%] $IcoRepack  REPACKING :${Reset} $($archive.Name)"
             $pack = Start-Process -FilePath $PathTo7z -WorkingDirectory $tempDir -Wait -NoNewWindow -PassThru `
-                -ArgumentList "a -tzip `"$finalOutPath`" `".\*`" -mx0 -bso0 -bsp0"
+                -ArgumentList "a -tzip `"$partPath`" `".\*`" -mx0 -bso0 -bsp0"
             if ($pack.ExitCode -ne 0) { throw 'Repacking failure.' }
+
+            # Stage 6: verify before the original is ever queued for the Recycle Bin.
+            $test = Start-Process -FilePath $PathTo7z -Wait -NoNewWindow -PassThru `
+                -ArgumentList "t `"$partPath`" -bso0 -bsp0"
+            if ($test.ExitCode -ne 0) { throw 'Output failed the integrity test.' }
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($partPath)
+            try { $actualFiles = @($zip.Entries | Where-Object { $_.Name }).Count } finally { $zip.Dispose() }
+            if ($actualFiles -ne $expectedFiles) {
+                throw "Output has $actualFiles file(s) but $expectedFiles were expected."
+            }
+            Move-Item -LiteralPath $partPath -Destination $finalOutPath
 
             $finalSize = (Get-Item -LiteralPath $finalOutPath).Length
             $TotalOptimizedBytes += $finalSize
@@ -496,7 +534,9 @@ try {
             Write-ErrorLog -Line "[$(Get-Timestamp)] ARCHIVE: $($archive.FullName): $_"
             Write-Host "${CtpRed}[$percentage%] $IcoFailed  FAILED  [$(Format-Duration $archiveClock.Elapsed)]:${Reset} $($archive.Name). Check error log.`n"
             # A half-written output is worse than none.
-            if (Test-Path -LiteralPath $finalOutPath) { Remove-Item -LiteralPath $finalOutPath -Force -ErrorAction SilentlyContinue }
+            foreach ($leftover in $finalOutPath, $partPath) {
+                if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue }
+            }
         } finally {
             if (Test-Path -LiteralPath $tempDir) {
                 Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -508,6 +548,13 @@ try {
     if (-not $KeepOriginals -and $SuccessfulOriginals.Count -gt 0) {
         Write-Host "${CtpYellow}[*] $IcoTrash  Moving $($SuccessfulOriginals.Count) original archive(s) to Recycle Bin...${Reset}"
         foreach ($original in $SuccessfulOriginals) {
+            # No Recycle Bin on network or removable drives: a "recycle" there is a permanent delete.
+            if (-not (Test-RecycleBinSupported -Path $original)) {
+                $RecycleSkipped++
+                Write-Host "${CtpYellow}[!] Kept (no Recycle Bin on this drive): $original${Reset}"
+                Write-ErrorLog -Line "[$(Get-Timestamp)] ORIGINAL KEPT (no Recycle Bin on this drive): $original"
+                continue
+            }
             try {
                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($original, 'OnlyErrorDialogs', 'SendToRecycleBin')
                 $TrashCount++
