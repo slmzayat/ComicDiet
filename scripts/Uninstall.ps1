@@ -122,6 +122,7 @@ Write-Host "${CtpOverlay0}   - Right-click context menu entry${Reset}"
 Write-Host "${CtpOverlay0}   - Desktop shortcut (ComicDiet.lnk)${Reset}"
 Write-Host "${CtpOverlay0}   - scripts\cjpegli.exe (moved to Recycle Bin)${Reset}"
 Write-Host "${CtpOverlay0}   - scripts\Temp\ (moved to Recycle Bin)${Reset}"
+Write-Host "${CtpOverlay0}   - Optionally: your lifetime savings history (asked separately)${Reset}"
 Write-Host "${CtpOverlay0}   - Optionally: the entire ComicDiet folder${Reset}"
 Write-Host ''
 
@@ -149,6 +150,20 @@ Invoke-RemovalStep -Label 'cjpegli.exe' -Detail $CjpegliPath `
 Invoke-RemovalStep -Label 'Temp directory' -Detail $TempDir `
     -Present (Test-Path -LiteralPath $TempDir) `
     -Action { Move-ToRecycleBin -Path $TempDir -Kind Directory }
+
+# The lifetime savings history lives outside the repo so it survives updates and
+# re-installs. It is kept unless you explicitly say otherwise.
+$HistoryDir = Split-Path -Path (Get-HistoryPath) -Parent
+if (Test-Path -LiteralPath $HistoryDir) {
+    Write-Host ''
+    if (Read-YesNo -Prompt 'Also delete your lifetime savings history?' -Prefix '') {
+        Invoke-RemovalStep -Label 'Savings history' -Detail $HistoryDir -Present $true `
+            -Action { Remove-Item -LiteralPath $HistoryDir -Recurse -Force }
+    } else {
+        Write-Result -Kind Skip -Label 'Savings history' -Detail 'Kept'
+        $script:Skipped++
+    }
+}
 
 # -------------------------------------------------------------------------
 # Optional: remove the whole folder (double-confirmed).

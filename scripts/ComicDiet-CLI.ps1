@@ -277,6 +277,14 @@ function Write-ComicDietSummary {
     Write-Host "${CtpLavender} Optimized Size  : $([math]::Round($script:TotalOptimizedBytes / 1MB, 2)) MB${Reset}"
     Write-Host "${resultColor} Space Reclaimed : $savedMb MB${Reset}"
     Write-Host "${resultColor} Total Reduction : $pctSaved %${Reset}"
+    try {
+        $lifetime = Get-SavingsTotal
+        if ($lifetime.Archives -gt 0) {
+            Write-Host "${CtpMauve} Lifetime Saved  : $(Format-ByteSize $lifetime.SavedBytes) ($($lifetime.Archives) $(if ($lifetime.Archives -eq 1) { 'comic' } else { 'comics' }))${Reset}"
+        }
+    } catch {
+        Write-Verbose "Lifetime stats unavailable: $_"
+    }
     if ($script:TrashCount -gt 0) {
         Write-Host "${CtpYellow} Originals Recycled: $script:TrashCount (Recycle Bin)${Reset}"
     }
@@ -466,6 +474,13 @@ try {
             $TotalOptimizedBytes += $finalSize
             $SuccessCount++
             $SuccessfulOriginals.Add($archive.FullName)
+
+            # Recorded per archive (not at the end) so an interrupted run keeps its savings.
+            try {
+                Add-SavingsRecord -Name $archive.Name -OriginalBytes $archive.Length -OptimizedBytes $finalSize
+            } catch {
+                Write-ErrorLog -Line "[$(Get-Timestamp)] HISTORY WRITE FAILED: $_"
+            }
 
             $inMb     = [math]::Round($archive.Length / 1MB, 2)
             $outMb    = [math]::Round($finalSize / 1MB, 2)

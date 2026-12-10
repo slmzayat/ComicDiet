@@ -230,7 +230,31 @@ $StatusTime.ForeColor  = $ClrSubtext0
 $StatusTime.Font       = $FontSmall
 $StatusTime.TextAlign  = "MiddleRight"
 
-$StatusStrip.Items.AddRange(@($StatusLabel, $StatusTime))
+$StatusLifetime            = [System.Windows.Forms.ToolStripStatusLabel]::new()
+$StatusLifetime.ForeColor  = $ClrLavender
+$StatusLifetime.Font       = $FontSmall
+$StatusLifetime.TextAlign  = "MiddleRight"
+$StatusLifetime.Margin     = [System.Windows.Forms.Padding]::new(0, 3, 16, 2)
+$StatusStrip.ShowItemToolTips = $true
+
+function Show-SavingsTotal {
+    # Reads the per-user history file (written by the CLI after every converted archive).
+    try {
+        $s = Get-SavingsTotal
+    } catch {
+        $StatusLifetime.Text = ""
+        return
+    }
+    if ($s.Archives -eq 0) {
+        $StatusLifetime.Text        = "Lifetime saved: nothing yet"
+        $StatusLifetime.ToolTipText = "Savings are added here after each converted comic."
+        return
+    }
+    $StatusLifetime.Text        = "Lifetime saved: $(Format-ByteSize $s.SavedBytes) across $($s.Archives) $(if ($s.Archives -eq 1) { 'comic' } else { 'comics' })"
+    $StatusLifetime.ToolTipText = "Since $($s.Since): $(Format-ByteSize $s.OriginalBytes) became $(Format-ByteSize $s.OptimizedBytes).`nHistory file: $(Get-HistoryPath)"
+}
+
+$StatusStrip.Items.AddRange(@($StatusLabel, $StatusLifetime, $StatusTime))
 
 # -------------------------------------------------------------------------
 # Title row
@@ -490,7 +514,7 @@ $TxtLog.Font        = $FontMonoS
 $TxtLog.ReadOnly    = $true
 $TxtLog.BorderStyle = "None"
 $TxtLog.ScrollBars  = "Vertical"
-$TxtLog.WordWrap    = $false
+$TxtLog.WordWrap    = $true    # long SUCCESS lines must stay readable
 $TxtLog.Padding     = [System.Windows.Forms.Padding]::new(8)
 
 # -------------------------------------------------------------------------
@@ -549,6 +573,12 @@ function Add-LogLine([string]$raw) {
     # The CLI header prints " Output      : <folder>"; remember it for the Open button.
     if ($line -match '^\s*Output\s+:\s+(?<dir>.+)$') { $script:OutputDir = $Matches['dir'].Trim() }
 
+    # Pick the batch-summary figures out of the CLI output for the status bar.
+    if     ($line -match '^\s*Succeeded\s*:\s*(\d+)\s*$')                  { $script:RunStats.Succeeded = [int]$Matches[1] }
+    elseif ($line -match '^\s*Failed\s*:\s*(\d+)\s*$')                     { $script:RunStats.Failed    = [int]$Matches[1] }
+    elseif ($line -match '^\s*Space Reclaimed\s*:\s*(-?[\d.]+)\s*MB\s*$')  { $script:RunStats.SavedMb   = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) }
+    elseif ($line -match '^\s*Total Reduction\s*:\s*(-?[\d.]+)\s*%\s*$')   { $script:RunStats.Percent   = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) }
+
     $color = $ClrText
     if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen  }
     elseif ($line -match "XX\s+FAILED")                      { $color = $ClrRed    }
@@ -557,7 +587,7 @@ function Add-LogLine([string]$raw) {
     elseif ($line -match "##\s+REPACKING")                   { $color = $ClrLavender }
     elseif ($line -match "::\s+SANITIZING")                  { $color = $ClrSubtext0   }
     elseif ($line -match "^=+$")                             { $color = $ClrMauve   }
-    elseif ($line -match "Space Reclaimed|Total Reduction")  { $color = $ClrGreen  }
+    elseif ($line -match "Space Reclaimed|Total Reduction|Lifetime Saved")  { $color = $ClrGreen  }
     elseif ($line -match "~~\s+Moving")                      { $color = $ClrYellow }
     elseif ($line -match "BATCH SUMMARY|RUN INITIALIZED")    { $color = $ClrSky   }
     elseif ($line -match "Failed\s*:\s*0")                   { $color = $ClrSubtext0   }
@@ -584,6 +614,7 @@ $script:PollTimer      = $null
 $script:StartTime      = $null
 $script:TempSourceFile = $null
 $script:OutputDir      = $null
+$script:RunStats       = @{}
 
 function Open-OutputPump([System.IO.StreamReader]$reader) {
     # Hashtables are reference types, so the timer handler can mutate .Task in place.
@@ -635,12 +666,28 @@ function Complete-Run {
         $StatusTime.Text = "Finished in $([math]::Floor($total.TotalMinutes))m$($total.Seconds.ToString('00'))s"
     }
 
+    Show-SavingsTotal
+
+    # One-line result built from the CLI's own summary. Falls back to a plain
+    # message when the summary never printed (for example the run was killed).
+    $rs = $script:RunStats
+    $detail = ''
+    if ($rs.ContainsKey('Succeeded') -and $rs.ContainsKey('SavedMb')) {
+        $savedBytes = $rs.SavedMb * 1MB
+        $detail = if ($savedBytes -gt 0) {
+            "$($rs.Succeeded) converted, $(Format-ByteSize $savedBytes) saved ($($rs.Percent)%)"
+        } else {
+            "$($rs.Succeeded) converted, no space saved"
+        }
+    }
+
     if ($exitCode -eq 0) {
         $StatusLabel.ForeColor = $ClrGreen
-        $StatusLabel.Text      = "Done."
+        $StatusLabel.Text      = if ($detail) { "Done: $detail" } else { "Done." }
     } else {
         $StatusLabel.ForeColor = $ClrRed
-        $StatusLabel.Text      = "Finished with errors (exit code $exitCode). See the log above."
+        $failed = if ($rs.ContainsKey('Failed')) { "$($rs.Failed) failed" } else { "errors (exit code $exitCode)" }
+        $StatusLabel.Text      = if ($detail) { "Finished with $failed; $detail. See the log." } else { "Finished with $failed. See the log." }
     }
 }
 
@@ -693,6 +740,7 @@ $BtnRun.Add_Click({
     $StatusTime.Text       = ""
     $BtnOpen.Visible       = $false
     $script:OutputDir      = $null
+    $script:RunStats       = @{}
     $TxtLog.Clear()
 
     $summary = if ($script:SelectedItems.Count -eq 1) { $script:SelectedItems[0] } else { "$($script:SelectedItems.Count) items" }
@@ -750,6 +798,7 @@ $Form.Controls.Add($StatusStrip)
 # Startup: dependency check
 # -------------------------------------------------------------------------
 $Form.Add_Shown({
+    Show-SavingsTotal
     $missing = @()
     if (-not (Find-SevenZip))                                                          { $missing += "7-Zip"       }
     if (-not (Test-Path -LiteralPath (Join-Path $ScriptDir "cjpegli.exe") -PathType Leaf)) { $missing += "cjpegli.exe" }

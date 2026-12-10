@@ -134,3 +134,91 @@ function Test-ExitCode {
 
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)." }
 }
+
+function Format-ByteSize {
+    <#
+    .SYNOPSIS
+        Formats a byte count as "123 MB" / "1.4 GB". Negative values keep their sign.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [double]$Bytes
+    )
+
+    $abs = [math]::Abs($Bytes)
+    if ($abs -ge 1GB) { return '{0:0.0} GB' -f ($Bytes / 1GB) }
+    if ($abs -ge 1MB) { return '{0:0.#} MB' -f ($Bytes / 1MB) }
+    if ($abs -ge 1KB) { return '{0:0} KB' -f ($Bytes / 1KB) }
+    return '{0:0} B' -f $Bytes
+}
+
+# ---------------------------------------------------------------------------
+# Lifetime savings history
+# One JSON line per converted archive, appended as each archive finishes, so a
+# crash, Ctrl+C or closing the GUI mid-run never loses completed work.
+# Stored per user, outside the repo, so it survives updates and re-clones.
+# ---------------------------------------------------------------------------
+function Get-HistoryPath {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
+    return (Join-Path $base 'ComicDiet\history.jsonl')
+}
+
+function Add-SavingsRecord {
+    <#
+    .SYNOPSIS
+        Appends one converted archive to the lifetime history.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][long]$OriginalBytes,
+        [Parameter(Mandatory)][long]$OptimizedBytes
+    )
+
+    $path = Get-HistoryPath
+    $dir  = Split-Path -Path $path -Parent
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+
+    # Numeric fields come first and the name last (JSON-escaped) so the reader can
+    # parse totals with a fixed-prefix regex instead of a slow ConvertFrom-Json per line.
+    $stamp = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $line  = '{{"ts":"{0}","in":{1},"out":{2},"name":{3}}}' -f $stamp, $OriginalBytes, $OptimizedBytes, ($Name | ConvertTo-Json -Compress)
+    [System.IO.File]::AppendAllText($path, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Get-SavingsTotal {
+    <#
+    .SYNOPSIS
+        Totals the lifetime history. Returns zeros when there is none.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $stats = [pscustomobject]@{
+        Archives       = 0
+        OriginalBytes  = [long]0
+        OptimizedBytes = [long]0
+        SavedBytes     = [long]0
+        Since          = $null
+    }
+    $path = Get-HistoryPath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $stats }
+
+    $pattern = '^\{"ts":"(?<ts>[^"]+)","in":(?<in>\d+),"out":(?<out>\d+),'
+    foreach ($line in [System.IO.File]::ReadLines($path)) {
+        $m = [regex]::Match($line, $pattern)
+        if (-not $m.Success) { continue }   # skip a torn or foreign line instead of failing
+        if (-not $stats.Since) { $stats.Since = $m.Groups['ts'].Value.Substring(0, 10) }
+        $stats.Archives++
+        $stats.OriginalBytes  += [long]$m.Groups['in'].Value
+        $stats.OptimizedBytes += [long]$m.Groups['out'].Value
+    }
+    $stats.SavedBytes = $stats.OriginalBytes - $stats.OptimizedBytes
+    return $stats
+}

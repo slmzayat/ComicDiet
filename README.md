@@ -24,6 +24,10 @@ Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Opti
 - PNGs with transparency and WebP images are left untouched.
 - Junk files (`Thumbs.db`, `.DS_Store`, `__MACOSX`, ...) are removed and common release-group tags like `(Digital)` or `[Empire]` are stripped from filenames.
 
+## Lifetime savings
+
+Every converted archive is added to a history file at `%LOCALAPPDATA%\ComicDiet\history.jsonl` as soon as it finishes, so interrupted runs still count. The GUI shows the running total in the status bar (hover for details) and the CLI prints it in its summary. The file lives outside the repo, so updates and re-clones keep it. The uninstaller keeps it unless you tell it to delete it.
+
 ## CLI
 
 ```
