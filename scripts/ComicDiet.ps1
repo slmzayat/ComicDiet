@@ -35,6 +35,8 @@ function ConvertTo-Color([string]$hex) { [System.Drawing.ColorTranslator]::FromH
 $ClrBase     = ConvertTo-Color "#1e1e2e"   # main window background
 $ClrMantle   = ConvertTo-Color "#181825"   # inputs, log area
 $ClrSurface0 = ConvertTo-Color "#313244"   # raised surfaces, log header
+$ClrSurface1 = ConvertTo-Color "#45475a"   # hover / drag-over state
+$ClrOverlay1 = ConvertTo-Color "#7f849c"   # disabled text (readable, clearly inactive)
 
 # Text hierarchy: Text > Subtext1 > Subtext0 > Overlay2 > Overlay1 > Overlay0
 $ClrText     = ConvertTo-Color "#cdd6f4"   # primary text  - AAA on all surfaces
@@ -94,6 +96,29 @@ $FontSmall = [System.Drawing.Font]::new("Segoe UI",  8)
 $Tips = [System.Windows.Forms.ToolTip]::new()
 $Tips.InitialDelay = 400
 $Tips.ReshowDelay  = 200
+
+# -------------------------------------------------------------------------
+# Flat button polish: hover/pressed colors plus a readable disabled state.
+# WinForms paints disabled flat-button text in a fixed gray that is hard to
+# read on dark surfaces, so the Paint handler repaints it in the palette.
+# -------------------------------------------------------------------------
+function Initialize-FlatButton([System.Windows.Forms.Button]$Button, $Hover, $Pressed) {
+    $Button.FlatAppearance.MouseOverBackColor = $Hover
+    $Button.FlatAppearance.MouseDownBackColor = $Pressed
+    $Button.Add_Paint({
+        param($s, $e)
+        if ($s.Enabled) { return }
+        $e.Graphics.Clear($s.BackColor)
+        if ($s.FlatAppearance.BorderSize -gt 0) {
+            $pen = [System.Drawing.Pen]::new($ClrOverlay0)
+            try { $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1) } finally { $pen.Dispose() }
+        }
+        $flags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor
+                 [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor
+                 [System.Windows.Forms.TextFormatFlags]::SingleLine
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $ClrOverlay1, $flags)
+    })
+}
 
 # -------------------------------------------------------------------------
 # Selection state helper
@@ -243,14 +268,14 @@ $PanelFolder.BackColor = $ClrBase
 $PanelFolder.Padding   = [System.Windows.Forms.Padding]::new(16, 6, 16, 4)
 
 $LblSourceCaption           = [System.Windows.Forms.Label]::new()
-$LblSourceCaption.Text      = "Source folder"
+$LblSourceCaption.Text      = "Source"
 $LblSourceCaption.Font      = $FontSmall
 $LblSourceCaption.ForeColor = $ClrSubtext0
 $LblSourceCaption.AutoSize  = $true
 $LblSourceCaption.Location  = [System.Drawing.Point]::new(16, 6)
 
 $TxtSource                  = [System.Windows.Forms.TextBox]::new()
-$TxtSource.PlaceholderText  = "Drag a folder here or click Browse..."
+$TxtSource.PlaceholderText  = "Drop folders or comic archives here, or click Browse..."
 $TxtSource.Font             = $FontMono
 $TxtSource.BackColor        = $ClrMantle
 $TxtSource.ForeColor        = $ClrText
@@ -274,6 +299,7 @@ $BtnBrowse.Anchor           = "Right,Top"
 $BtnBrowse.Location         = [System.Drawing.Point]::new(718, 24)
 $BtnBrowse.Cursor           = "Hand"
 $Tips.SetToolTip($BtnBrowse, "Open folder picker")
+Initialize-FlatButton -Button $BtnBrowse -Hover $ClrSurface1 -Pressed $ClrOverlay0
 
 $LblHelper                  = [System.Windows.Forms.Label]::new()
 $LblHelper.Text             = "Optimized archives are saved to an 'Optimized Comics' subfolder inside the source."
@@ -324,13 +350,13 @@ $PanelOpts.BackColor = $ClrBase
 $PanelOpts.Padding   = [System.Windows.Forms.Padding]::new(16, 4, 16, 4)
 
 $ChkKeepOriginals            = [System.Windows.Forms.CheckBox]::new()
-$ChkKeepOriginals.Text       = "Keep Originals"
+$ChkKeepOriginals.Text       = "Keep originals (otherwise moved to the Recycle Bin)"
 $ChkKeepOriginals.ForeColor  = $ClrText
 $ChkKeepOriginals.AutoSize   = $true
 $ChkKeepOriginals.Location   = [System.Drawing.Point]::new(16, 7)
 $ChkKeepOriginals.Checked    = $false  # default: originals go to the Recycle Bin after a successful conversion
 $ChkKeepOriginals.Cursor     = "Hand"
-$Tips.SetToolTip($ChkKeepOriginals, "Skip moving originals to the Recycle Bin after conversion.")
+$Tips.SetToolTip($ChkKeepOriginals, "Leave the original archives where they are. Unticked, each original is moved to the Recycle Bin after it converts successfully.")
 
 $PanelOpts.Controls.Add($ChkKeepOriginals)
 
@@ -355,13 +381,44 @@ $BtnRun.Width           = 160
 $BtnRun.Location        = [System.Drawing.Point]::new(624, 6)
 $BtnRun.Anchor          = "Top"
 $BtnRun.Cursor          = "Hand"
+Initialize-FlatButton -Button $BtnRun -Hover $ClrLavender -Pressed ([System.Windows.Forms.ControlPaint]::Dark($ClrMauve, 0.1))
+# A disabled primary button must not keep the loud accent fill.
+$BtnRun.Add_EnabledChanged({
+    $BtnRun.BackColor = if ($BtnRun.Enabled) { $ClrMauve } else { $ClrSurface0 }
+    $BtnRun.ForeColor = if ($BtnRun.Enabled) { $ClrBase }  else { $ClrOverlay1 }
+})
 $BtnRun.Enabled         = $false   # disabled until valid source path is set
 $Tips.SetToolTip($BtnRun, "Start optimization  (Enter)")
+
+# Secondary action, shown after a run: reveals the results in Explorer.
+$BtnOpen                = [System.Windows.Forms.Button]::new()
+$BtnOpen.Text           = "Open output folder"
+$BtnOpen.Font           = $FontUI
+$BtnOpen.BackColor      = $ClrSurface0
+$BtnOpen.ForeColor      = $ClrText
+$BtnOpen.FlatStyle      = "Flat"
+$BtnOpen.FlatAppearance.BorderColor = $ClrSubtext0
+$BtnOpen.Height         = 32
+$BtnOpen.Width          = 150
+$BtnOpen.Location       = [System.Drawing.Point]::new(16, 6)
+$BtnOpen.Cursor         = "Hand"
+$BtnOpen.Visible        = $false
+Initialize-FlatButton -Button $BtnOpen -Hover $ClrSurface1 -Pressed $ClrOverlay0
+$Tips.SetToolTip($BtnOpen, "Show the optimized archives in Explorer")
+$BtnOpen.Add_Click({
+    if ($script:OutputDir -and (Test-Path -LiteralPath $script:OutputDir -PathType Container)) {
+        Invoke-Item -LiteralPath $script:OutputDir
+    } else {
+        $StatusLabel.ForeColor = $ClrYellow
+        $StatusLabel.Text      = "The output folder no longer exists."
+        $BtnOpen.Visible       = $false
+    }
+})
 
 # Right-align to match Browse button's right edge
 $PanelButtons.Add_Resize({ $BtnRun.Left = $PanelButtons.Width - 16 - $BtnRun.Width })
 
-$PanelButtons.Controls.Add($BtnRun)
+$PanelButtons.Controls.AddRange(@($BtnOpen, $BtnRun))
 
 # -------------------------------------------------------------------------
 # Progress bar (thin marquee, shown only while running)
@@ -383,7 +440,7 @@ $PanelLogHeader.Height    = 28
 $PanelLogHeader.BackColor = $ClrSurface0
 
 $LblLogHeader             = [System.Windows.Forms.Label]::new()
-$LblLogHeader.Text        = "Output"
+$LblLogHeader.Text        = "Log"
 $LblLogHeader.Font        = $FontSmall
 $LblLogHeader.ForeColor   = $ClrSubtext0
 $LblLogHeader.AutoSize    = $true
@@ -402,6 +459,7 @@ $BtnClear.Width           = 80
 $BtnClear.Anchor          = "Right,Top"
 $BtnClear.Location        = [System.Drawing.Point]::new(700, 3)
 $BtnClear.Cursor          = "Hand"
+Initialize-FlatButton -Button $BtnClear -Hover $ClrSurface1 -Pressed $ClrOverlay0
 $BtnClear.Enabled         = $false   # disabled until log has content
 $BtnClear.Add_Click({ $TxtLog.Clear(); $BtnClear.Enabled = $false })
 
@@ -434,8 +492,15 @@ $TxtLog.Padding     = [System.Windows.Forms.Padding]::new(8)
 # Drag-and-drop: entire Form is a drop target.
 # TxtSource also accepts drops directly.
 # -------------------------------------------------------------------------
+function Show-DropHighlight([bool]$On) {
+    $TxtSource.BackColor        = if ($On) { $ClrSurface1 } else { $ClrMantle }
+    $LblSourceCaption.ForeColor = if ($On) { $ClrMauve }    else { $ClrSubtext0 }
+    $LblSourceCaption.Text      = if ($On) { "Drop to select" } else { "Source" }
+}
+
 $DropAction = {
     param($s, $e)
+    Show-DropHighlight $false
     if (-not $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { return }
 
     $dropped = $e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
@@ -454,17 +519,18 @@ $DropAction = {
 }
 $DragEnterAction = {
     param($s, $e)
-    $e.Effect = if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
-        [System.Windows.Forms.DragDropEffects]::Copy
-    } else {
-        [System.Windows.Forms.DragDropEffects]::None
-    }
+    $accepts  = $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)
+    $e.Effect = if ($accepts) { [System.Windows.Forms.DragDropEffects]::Copy } else { [System.Windows.Forms.DragDropEffects]::None }
+    Show-DropHighlight $accepts
 }
+$DragLeaveAction = { Show-DropHighlight $false }
 
 $Form.Add_DragDrop($DropAction)
 $Form.Add_DragEnter($DragEnterAction)
+$Form.Add_DragLeave($DragLeaveAction)
 $TxtSource.Add_DragDrop($DropAction)
 $TxtSource.Add_DragEnter($DragEnterAction)
+$TxtSource.Add_DragLeave($DragLeaveAction)
 
 # -------------------------------------------------------------------------
 # ANSI stripper and log colorizer
@@ -474,6 +540,9 @@ $AnsiRx = [System.Text.RegularExpressions.Regex]::new('\x1B\[[0-9;]*m')
 function Add-LogLine([string]$raw) {
     $line = $AnsiRx.Replace($raw, "").TrimEnd()
     if (-not $line) { return }
+
+    # The CLI header prints " Output      : <folder>"; remember it for the Open button.
+    if ($line -match '^\s*Output\s+:\s+(?<dir>.+)$') { $script:OutputDir = $Matches['dir'].Trim() }
 
     $color = $ClrText
     if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen  }
@@ -509,6 +578,7 @@ $script:Pumps          = @()
 $script:PollTimer      = $null
 $script:StartTime      = $null
 $script:TempSourceFile = $null
+$script:OutputDir      = $null
 
 function Open-OutputPump([System.IO.StreamReader]$reader) {
     # Hashtables are reference types, so the timer handler can mutate .Task in place.
@@ -553,6 +623,7 @@ function Complete-Run {
     $ProgressBar.Visible = $false
     $BtnRun.Enabled      = $true
     $BtnRun.Text         = "Optimize Comics"
+    $BtnOpen.Visible     = [bool]($script:OutputDir -and (Test-Path -LiteralPath $script:OutputDir -PathType Container))
 
     if ($null -ne $script:StartTime) {
         $total = [datetime]::Now - $script:StartTime
@@ -615,6 +686,8 @@ $BtnRun.Add_Click({
     $StatusLabel.ForeColor = $ClrSky
     $StatusLabel.Text      = "Optimizing..."
     $StatusTime.Text       = ""
+    $BtnOpen.Visible       = $false
+    $script:OutputDir      = $null
     $TxtLog.Clear()
 
     $summary = if ($script:SelectedItems.Count -eq 1) { $script:SelectedItems[0] } else { "$($script:SelectedItems.Count) items" }
