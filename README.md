@@ -1,64 +1,49 @@
 # ComicDiet
 
-Batch-optimizes comic book archives using [Google Jpegli](https://github.com/libjxl/libjxl). Input can be `.cbr`, `.cbz`, `.cb7`, or `.cbt`. Output is always `.cbz`.
-
----
+Batch-shrinks comic archives (`.cbr` `.cbz` `.cb7` `.cbt`) by re-encoding their images with [Google Jpegli](https://github.com/libjxl/libjxl). Output is always `.cbz`. Windows 10/11 only.
 
 ## Install
 
-**1. Install PowerShell 7** (one-time, if not already installed):
-```
-winget install --id Microsoft.PowerShell
-```
-
-**2. Clone the repo:**
 ```
 git clone https://github.com/slmzayat/ComicDiet.git
 ```
 
-**3. Double-click `Install.bat`** inside the cloned folder.
+Double-click **`Install.bat`** in the cloned folder. Setup is safe to re-run and:
 
-Setup installs 7-Zip (and PowerShell 7 if missing), downloads `cjpegli.exe` and verifies it against GitHub's published SHA-256 digest, and optionally adds a right-click context menu entry and a Desktop shortcut. libjxl dropped `cjpegli.exe` from its Windows builds after v0.11.x, so setup automatically uses the newest release that still includes it.
-
----
+- installs PowerShell 7 and 7-Zip via winget if missing,
+- downloads `cjpegli.exe` and verifies it against GitHub's published SHA-256 digest (libjxl dropped it from Windows builds after v0.11.x, so setup picks the newest release that still has it),
+- optionally adds a folder right-click entry and a Desktop shortcut.
 
 ## Use
 
-Double-click **`ComicDiet.bat`**.
+Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside the source. **Keep Originals** is on by default; untick it to move originals to the Recycle Bin after a successful conversion.
 
-Drag a folder or individual archives onto the window, then click **Optimize Comics**. Output goes to an `Optimized Comics` subfolder inside the source.
+## What it does to images
 
----
-
-## Why near-lossless?
-
-ComicDiet runs Jpegli with two specific flags:
-
-- **`-d 1.0`** sets the [Butteraugli](https://github.com/google/butteraugli) perceptual distance to 1.0. Below this threshold the difference between original and re-encoded image is below what the human eye can detect under normal viewing conditions.
-- **`--chroma_subsampling=444`** disables chroma subsampling entirely. Standard JPEG discards half the color resolution (4:2:0); ComicDiet preserves all of it.
-
-Together these produce smaller files with no visible quality loss. WebP images inside archives are preserved as-is and not re-encoded.
-
----
+- JPEG and opaque PNG are re-encoded with `-d 1.0` (Butteraugli distance 1.0, below what the eye can detect at normal viewing) and `--chroma_subsampling=444` (no color-resolution loss). A result is kept only if it is smaller than the original; PNGs become JPEGs.
+- PNGs with transparency and WebP images are left untouched.
+- Junk files (`Thumbs.db`, `.DS_Store`, `__MACOSX`, ...) are removed and common release-group tags like `(Digital)` or `[Empire]` are stripped from filenames.
 
 ## CLI
 
-For scripting and automation, call the engine directly:
-
 ```
-pwsh -File "scripts\ComicDiet-CLI.ps1" -Source "C:\Comics\Unread"
+pwsh -File scripts\ComicDiet-CLI.ps1 -Source "C:\Comics\Unread"
 ```
 
 | Flag | Description |
 |---|---|
-| `-Source` | Folder or individual archive(s). Required. Accepts multiple values. |
-| `-DryRun` | Preview output filenames without processing any files. |
-| `-KeepOriginals` | Skip moving originals to the Recycle Bin after conversion. |
+| `-Source` | Folder(s) and/or archive file(s). Required. |
 | `-SourceListFile` | Text file with one path per line, instead of `-Source`. |
-| `-PathTo7z` | Custom path to `7z.exe`. Default: auto-detected. |
-| `-PathToCjpegli` | Custom path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
+| `-DryRun` | Show the output filenames without processing anything. |
+| `-KeepOriginals` | Do not recycle the originals. |
+| `-PathTo7z` | Path to `7z.exe`. Default: auto-detected. |
+| `-PathToCjpegli` | Path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
 
-Exit code is `0` when every archive succeeded and `1` if any failed.
+Exit code is `0` if every archive succeeded and `1` if any failed. Failures are logged to `ComicDiet_Errors.log` in the output folder.
+
+## Uninstall
+
+Run `scripts\Uninstall.bat` (or the `Uninstall.lnk` setup creates).
 
 ---
 
