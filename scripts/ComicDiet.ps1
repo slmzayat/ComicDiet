@@ -328,7 +328,7 @@ $ChkKeepOriginals.Text       = "Keep Originals"
 $ChkKeepOriginals.ForeColor  = $ClrText
 $ChkKeepOriginals.AutoSize   = $true
 $ChkKeepOriginals.Location   = [System.Drawing.Point]::new(16, 7)
-$ChkKeepOriginals.Checked    = $true   # safe default: user must explicitly opt-in to trashing originals
+$ChkKeepOriginals.Checked    = $false  # default: originals go to the Recycle Bin after a successful conversion
 $ChkKeepOriginals.Cursor     = "Hand"
 $Tips.SetToolTip($ChkKeepOriginals, "Skip moving originals to the Recycle Bin after conversion.")
 
