@@ -1,100 +1,120 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    ComicDiet Uninstaller - Removes all ComicDiet components from this system.
+    ComicDiet Uninstaller - removes ComicDiet components from this system.
 .DESCRIPTION
     Removes, in order:
       1. Right-click context menu entry (HKCU registry)
       2. Desktop shortcut (ComicDiet.lnk)
-      3. Downloaded binary (scripts/cjpegli.exe) -> Recycle Bin
-      4. Runtime directory (scripts/Temp/)       -> Recycle Bin
-      5. Entire ComicDiet folder                 -> Recycle Bin (optional, confirms twice)
+      3. Downloaded binary (scripts\cjpegli.exe)  -> Recycle Bin
+      4. Runtime directory (scripts\Temp\)        -> Recycle Bin
+      5. Entire ComicDiet folder                  -> Recycle Bin (optional, confirms twice)
 
     Does NOT remove:
-      - 7-Zip  (system-wide install, may be used by other tools)
-      - PowerShell 7  (system-wide, definitely keep)
-      - Execution policy  (per-user setting; reverting blindly could break other scripts)
+      - 7-Zip and PowerShell 7 (system-wide; other tools may use them)
+      - The execution policy (a per-user setting other scripts may rely on)
 
-    Safe to re-run. Every step checks state before acting.
+    Safe to re-run: every step checks state before acting.
+.EXAMPLE
+    PS> .\Uninstall.ps1
 #>
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Catppuccin Mocha palette
-# Destructive script: Red replaces Mauve as primary accent to signal danger.
-# ─────────────────────────────────────────────────────────────────────────────
-$ESC         = [char]27
-$CtpText     = "$ESC[38;2;205;214;244m" # CDD6F4 - primary text
-$CtpSubtext0 = "$ESC[38;2;166;173;200m" # A6ADC8 - muted text
-$CtpOverlay0 = "$ESC[38;2;108;112;134m" # 6C7086 - decorative
-$CtpRed      = "$ESC[38;2;243;139;168m" # F38BA8 - primary accent (destructive)
-$CtpGreen    = "$ESC[38;2;166;227;161m" # A6E3A1 - success / skipped (nothing to do)
-$CtpYellow   = "$ESC[38;2;249;226;175m" # F9E2AF - warnings / prompts
-$CtpPeach    = "$ESC[38;2;250;179;135m" # FAB387 - partial / already gone
-$Reset       = "$ESC[0m"
-$Border      = "=" * 47
+[CmdletBinding()]
+param()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Paths  (mirrors setup.ps1 conventions)
-# ─────────────────────────────────────────────────────────────────────────────
-$ScriptDir   = $PSScriptRoot                          # scripts/
-$RepoRoot    = Split-Path $ScriptDir -Parent          # repo root
-$RegKey      = "HKCU:\Software\Classes\Directory\shell\ComicDiet"
-$DesktopLnk  = Join-Path ([System.Environment]::GetFolderPath("Desktop")) "ComicDiet.lnk"
-$CjpegliPath = Join-Path $ScriptDir "cjpegli.exe"
-$TempDir     = Join-Path $ScriptDir "Temp"
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+. (Join-Path $PSScriptRoot 'ComicDiet.Common.ps1')
+
+# -------------------------------------------------------------------------
+# Paths (mirrors setup.ps1)
+# -------------------------------------------------------------------------
+$ScriptDir   = $PSScriptRoot
+$RepoRoot    = Split-Path -Path $ScriptDir -Parent
+$RegKey      = 'HKCU:\Software\Classes\Directory\shell\ComicDiet'
+$DesktopLnk  = Join-Path ([System.Environment]::GetFolderPath('Desktop')) 'ComicDiet.lnk'
+$CjpegliPath = Join-Path $ScriptDir 'cjpegli.exe'
+$TempDir     = Join-Path $ScriptDir 'Temp'
 
 Add-Type -AssemblyName Microsoft.VisualBasic
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────────────────────────────────────
+$script:Removed = 0
+$script:Skipped = 0
+$script:Failed  = 0
+
+# -------------------------------------------------------------------------
+# Output helpers. A destructive tool uses Red as its accent.
+# -------------------------------------------------------------------------
 function Write-Banner {
-    Write-Host ""
+    Write-Host ''
     Write-Host "${CtpRed}$Border${Reset}"
     Write-Host "${CtpRed}           COMICDIET UNINSTALLER              ${Reset}"
     Write-Host "${CtpRed}$Border${Reset}"
     Write-Host "${CtpSubtext0}   This will remove ComicDiet from your system.  ${Reset}"
     Write-Host "${CtpRed}$Border${Reset}"
-    Write-Host ""
+    Write-Host ''
 }
 
-function Write-Done($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpGreen}[ OK ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpGreen}[ OK ]${Reset} ${CtpText}$label${Reset}"
+function Write-Result {
+    param(
+        [Parameter(Mandatory)][ValidateSet('Done', 'Skip', 'Fail')][string]$Kind,
+        [Parameter(Mandatory)][string]$Label,
+        [string]$Detail = ''
+    )
+
+    $style = switch ($Kind) {
+        'Done' { @{ Color = $CtpGreen; Tag = '[ OK ]' } }
+        'Skip' { @{ Color = $CtpPeach; Tag = '[ -- ]' } }
+        'Fail' { @{ Color = $CtpRed;   Tag = '[ XX ]' } }
+    }
+    $suffix = if ($Detail) { " ${CtpOverlay0}$Detail${Reset}" } else { '' }
+    Write-Host "$($style.Color)$($style.Tag)${Reset} ${CtpText}$Label${Reset}$suffix"
+}
+
+function Invoke-RemovalStep {
+    <# Runs one removal, tracking counts and printing a uniform result line. #>
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][bool]$Present,
+        [Parameter(Mandatory)][scriptblock]$Action,
+        [string]$Detail = '',
+        [string]$MissingText = 'Not found'
+    )
+
+    if (-not $Present) {
+        Write-Result -Kind Skip -Label $Label -Detail $MissingText
+        $script:Skipped++
+        return
+    }
+    try {
+        & $Action
+        Write-Result -Kind Done -Label "$Label removed" -Detail $Detail
+        $script:Removed++
+    } catch {
+        Write-Result -Kind Fail -Label $Label -Detail "Could not remove: $_"
+        Write-Host "        ${CtpOverlay0}Delete manually: $Detail${Reset}"
+        $script:Failed++
     }
 }
 
-function Write-Skip($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpPeach}[ -- ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
+function Move-ToRecycleBin {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][ValidateSet('File', 'Directory')][string]$Kind
+    )
+
+    $fs = [Microsoft.VisualBasic.FileIO.FileSystem]
+    if ($Kind -eq 'File') {
+        $fs::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
     } else {
-        Write-Host "${CtpPeach}[ -- ]${Reset} ${CtpText}$label${Reset}"
+        $fs::DeleteDirectory($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
     }
 }
 
-function Write-Fail($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpRed}[ XX ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpRed}[ XX ]${Reset} ${CtpText}$label${Reset}"
-    }
-}
-
-function Write-Indent($text) {
-    Write-Host "        ${CtpOverlay0}$text${Reset}"
-}
-
-function Confirm-Step($prompt) {
-    Write-Host "${CtpYellow}[ ?? ]${Reset} ${CtpText}$prompt${Reset} ${CtpOverlay0}(y/N)${Reset} " -NoNewline
-    $answer = $Host.UI.ReadLine()
-    return ($answer -match "^[Yy]$")
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
+# -------------------------------------------------------------------------
 # Entry point
-# ─────────────────────────────────────────────────────────────────────────────
+# -------------------------------------------------------------------------
 Write-Banner
 
 Write-Host "${CtpYellow} The following will be removed:${Reset}"
@@ -103,164 +123,83 @@ Write-Host "${CtpOverlay0}   - Desktop shortcut (ComicDiet.lnk)${Reset}"
 Write-Host "${CtpOverlay0}   - scripts\cjpegli.exe (moved to Recycle Bin)${Reset}"
 Write-Host "${CtpOverlay0}   - scripts\Temp\ (moved to Recycle Bin)${Reset}"
 Write-Host "${CtpOverlay0}   - Optionally: the entire ComicDiet folder${Reset}"
-Write-Host ""
+Write-Host ''
 
-if (-not (Confirm-Step "Continue with uninstall?")) {
-    Write-Host ""
+if (-not (Read-YesNo -Prompt 'Continue with uninstall?' -Prefix '')) {
+    Write-Host ''
     Write-Host "${CtpSubtext0} Uninstall cancelled. Nothing was changed.${Reset}"
-    Write-Host ""
-    Read-Host "Press Enter to exit"
+    Write-Host ''
+    Read-Host 'Press Enter to exit' | Out-Null
     exit 0
 }
+Write-Host ''
 
-Write-Host ""
-$RemovedCount = 0
-$SkippedCount = 0
-$FailedCount  = 0
+Invoke-RemovalStep -Label 'Context menu entry' -Detail $RegKey -MissingText 'Not registered' `
+    -Present (Test-Path -LiteralPath $RegKey) `
+    -Action { Remove-Item -LiteralPath $RegKey -Recurse -Force }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Step 1: Context menu entry
-# ─────────────────────────────────────────────────────────────────────────────
-if (Test-Path $RegKey) {
-    try {
-        Remove-Item -Path $RegKey -Recurse -Force
-        Write-Done "Context menu entry removed"
-        $RemovedCount++
-    } catch {
-        Write-Fail "Context menu entry" "Could not remove: $_"
-        Write-Indent "Delete manually: $RegKey"
-        $FailedCount++
-    }
-} else {
-    Write-Skip "Context menu entry" "Not registered"
-    $SkippedCount++
-}
+Invoke-RemovalStep -Label 'Desktop shortcut' -Detail $DesktopLnk `
+    -Present (Test-Path -LiteralPath $DesktopLnk) `
+    -Action { Remove-Item -LiteralPath $DesktopLnk -Force }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Step 2: Desktop shortcut
-# ─────────────────────────────────────────────────────────────────────────────
-if (Test-Path $DesktopLnk) {
-    try {
-        Remove-Item -Path $DesktopLnk -Force
-        Write-Done "Desktop shortcut removed" $DesktopLnk
-        $RemovedCount++
-    } catch {
-        Write-Fail "Desktop shortcut" "Could not remove: $_"
-        $FailedCount++
-    }
-} else {
-    Write-Skip "Desktop shortcut" "Not found"
-    $SkippedCount++
-}
+Invoke-RemovalStep -Label 'cjpegli.exe' -Detail $CjpegliPath `
+    -Present (Test-Path -LiteralPath $CjpegliPath) `
+    -Action { Move-ToRecycleBin -Path $CjpegliPath -Kind File }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Step 3: cjpegli.exe -> Recycle Bin
-# ─────────────────────────────────────────────────────────────────────────────
-if (Test-Path $CjpegliPath) {
-    try {
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
-            $CjpegliPath,
-            'OnlyErrorDialogs',
-            'SendToRecycleBin'
-        )
-        Write-Done "cjpegli.exe recycled" $CjpegliPath
-        $RemovedCount++
-    } catch {
-        Write-Fail "cjpegli.exe" "Could not recycle: $_"
-        Write-Indent "Delete manually: $CjpegliPath"
-        $FailedCount++
-    }
-} else {
-    Write-Skip "cjpegli.exe" "Not found"
-    $SkippedCount++
-}
+Invoke-RemovalStep -Label 'Temp directory' -Detail $TempDir `
+    -Present (Test-Path -LiteralPath $TempDir) `
+    -Action { Move-ToRecycleBin -Path $TempDir -Kind Directory }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Step 4: scripts/Temp/ -> Recycle Bin
-# ─────────────────────────────────────────────────────────────────────────────
-if (Test-Path $TempDir) {
-    try {
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
-            $TempDir,
-            'OnlyErrorDialogs',
-            'SendToRecycleBin'
-        )
-        Write-Done "Temp directory recycled" $TempDir
-        $RemovedCount++
-    } catch {
-        Write-Fail "Temp directory" "Could not recycle: $_"
-        Write-Indent "Delete manually: $TempDir"
-        $FailedCount++
-    }
-} else {
-    Write-Skip "Temp directory" "Not found"
-    $SkippedCount++
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Step 5: Entire ComicDiet folder -> Recycle Bin (double-confirmed)
-# Self-deletion: PowerShell has already loaded this script into memory.
-# Sending the parent directory to the Recycle Bin works reliably on Windows.
-# ─────────────────────────────────────────────────────────────────────────────
-Write-Host ""
+# -------------------------------------------------------------------------
+# Optional: remove the whole folder (double-confirmed).
+# PowerShell has already read this script into memory, so recycling the
+# folder it lives in is safe.
+# -------------------------------------------------------------------------
+Write-Host ''
 Write-Host "${CtpRed}$Border${Reset}"
 Write-Host "${CtpRed} OPTIONAL: Remove the entire ComicDiet folder?  ${Reset}"
 Write-Host "${CtpRed}$Border${Reset}"
 Write-Host "${CtpOverlay0} Folder: $RepoRoot${Reset}"
-Write-Host ""
+Write-Host ''
 
-if (Confirm-Step "Send ComicDiet folder to Recycle Bin?") {
-    Write-Host ""
-    # Second confirmation - this is a destructive irreversible-ish action
+if (Read-YesNo -Prompt 'Send ComicDiet folder to Recycle Bin?' -Prefix '') {
+    Write-Host ''
     Write-Host "${CtpRed} This will delete all scripts, config, and the icon.${Reset}"
-    if (Confirm-Step "Are you sure?") {
-        try {
-            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
-                $RepoRoot,
-                'OnlyErrorDialogs',
-                'SendToRecycleBin'
-            )
-            # If we get here the folder was successfully recycled.
-            # The script continues in memory.
-            Write-Host ""
-            Write-Done "ComicDiet folder recycled" $RepoRoot
-            $RemovedCount++
-        } catch {
-            Write-Fail "ComicDiet folder" "Could not recycle: $_"
-            Write-Indent "Delete manually: $RepoRoot"
-            $FailedCount++
-        }
+    if (Read-YesNo -Prompt 'Are you sure?' -Prefix '') {
+        Invoke-RemovalStep -Label 'ComicDiet folder' -Detail $RepoRoot -Present $true `
+            -Action { Move-ToRecycleBin -Path $RepoRoot -Kind Directory }
     } else {
-        Write-Skip "ComicDiet folder" "Kept (second confirmation declined)"
-        $SkippedCount++
+        Write-Result -Kind Skip -Label 'ComicDiet folder' -Detail 'Kept (second confirmation declined)'
+        $script:Skipped++
     }
 } else {
-    Write-Skip "ComicDiet folder" "Kept"
-    $SkippedCount++
+    Write-Result -Kind Skip -Label 'ComicDiet folder' -Detail 'Kept'
+    $script:Skipped++
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -------------------------------------------------------------------------
 # Summary
-# ─────────────────────────────────────────────────────────────────────────────
-Write-Host ""
+# -------------------------------------------------------------------------
+Write-Host ''
 Write-Host "${CtpRed}$Border${Reset}"
 Write-Host "${CtpText}           UNINSTALL SUMMARY                  ${Reset}"
 Write-Host "${CtpRed}$Border${Reset}"
-Write-Host "${CtpGreen} Removed : $RemovedCount item(s)${Reset}"
-if ($SkippedCount -gt 0) {
-    Write-Host "${CtpPeach} Skipped : $SkippedCount item(s) (already absent or kept)${Reset}"
+Write-Host "${CtpGreen} Removed : $script:Removed item(s)${Reset}"
+if ($script:Skipped -gt 0) {
+    Write-Host "${CtpPeach} Skipped : $script:Skipped item(s) (already absent or kept)${Reset}"
 }
-if ($FailedCount -gt 0) {
-    Write-Host "${CtpRed} Failed  : $FailedCount item(s)  (see messages above)${Reset}"
+if ($script:Failed -gt 0) {
+    Write-Host "${CtpRed} Failed  : $script:Failed item(s)  (see messages above)${Reset}"
 }
 Write-Host "${CtpRed}$Border${Reset}"
-Write-Host ""
+Write-Host ''
 
-if ($FailedCount -eq 0) {
+if ($script:Failed -eq 0) {
     Write-Host "${CtpSubtext0} ComicDiet has been removed. Thanks for using it.${Reset}"
 } else {
     Write-Host "${CtpYellow} Uninstall completed with errors. Check the items above.${Reset}"
 }
 
-Write-Host ""
-Read-Host "Press Enter to exit"
+Write-Host ''
+Read-Host 'Press Enter to exit' | Out-Null
+exit $(if ($script:Failed -eq 0) { 0 } else { 1 })

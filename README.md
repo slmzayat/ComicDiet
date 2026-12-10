@@ -18,7 +18,7 @@ git clone https://github.com/slmzayat/ComicDiet.git
 
 **3. Double-click `Install.bat`** inside the cloned folder.
 
-Setup installs 7-Zip, downloads `cjpegli.exe` with SHA-256 verification, and optionally adds a right-click context menu entry and a Desktop shortcut.
+Setup installs 7-Zip (and PowerShell 7 if missing), downloads `cjpegli.exe` and verifies it against GitHub's published SHA-256 digest, and optionally adds a right-click context menu entry and a Desktop shortcut. libjxl dropped `cjpegli.exe` from its Windows builds after v0.11.x, so setup automatically uses the newest release that still includes it.
 
 ---
 
@@ -54,8 +54,11 @@ pwsh -File "scripts\ComicDiet-CLI.ps1" -Source "C:\Comics\Unread"
 | `-Source` | Folder or individual archive(s). Required. Accepts multiple values. |
 | `-DryRun` | Preview output filenames without processing any files. |
 | `-KeepOriginals` | Skip moving originals to the Recycle Bin after conversion. |
-| `-PathTo7z` | Custom path to `7z.exe`. Default: `C:\Program Files\7-Zip\7z.exe`. |
+| `-SourceListFile` | Text file with one path per line, instead of `-Source`. |
+| `-PathTo7z` | Custom path to `7z.exe`. Default: auto-detected. |
 | `-PathToCjpegli` | Custom path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
+
+Exit code is `0` when every archive succeeded and `1` if any failed.
 
 ---
 

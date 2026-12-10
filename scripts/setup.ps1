@@ -1,454 +1,450 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    ComicDiet Setup - One-time installer and dependency bootstrapper.
+    ComicDiet Setup - one-time installer and dependency bootstrapper.
 .DESCRIPTION
-    Run this once after cloning or downloading ComicDiet.
-    Handles everything required to run ComicDiet:
+    Run once after cloning or downloading ComicDiet. Safe to re-run; every step is idempotent.
 
-      1. Detects PowerShell version and relaunches in PS7 if available,
-         or installs PS7 via winget if not.
-      2. Sets the execution policy for the current user (RemoteSigned).
-      3. Unblocks all .ps1 files in the scripts/ folder (required after ZIP download).
-      4. Installs 7-Zip via winget if not already present.
-      5. Downloads cjpegli.exe from the official libjxl GitHub release,
-         extracts it into scripts/, and displays its SHA-256 hash.
-      6. Optionally registers a right-click context menu entry on folders
-         (launches the GUI with the folder pre-populated).
-      7. Optionally creates a Desktop shortcut to ComicDiet.bat.
-
-    Safe to re-run. All steps are idempotent.
+      1. Relaunches in PowerShell 7 (installing it via winget when missing).
+      2. Sets the CurrentUser execution policy to RemoteSigned if it is more restrictive.
+      3. Unblocks the .ps1 files (needed after a ZIP download).
+      4. Installs 7-Zip via winget when missing.
+      5. Downloads cjpegli.exe from the newest libjxl release that still ships it,
+         verifies the release's SHA-256 digest, and places it in scripts\.
+      6. Optionally adds a folder right-click entry and a Desktop shortcut.
+      7. Creates Uninstall.lnk in the repo root.
+.EXAMPLE
+    PS> .\setup.ps1
 #>
 
-# -------------------------------------------------------------------------
-# Catppuccin Mocha palette (matches ComicDiet.ps1 and ComicDiet-CLI.ps1)
-# -------------------------------------------------------------------------
-$ESC = [char]27
-$CtpText      = "$ESC[38;2;205;214;244m" # CDD6F4 - primary text
-$CtpSubtext0  = "$ESC[38;2;166;173;200m" # A6ADC8 - muted text
-$CtpOverlay0  = "$ESC[38;2;108;112;134m" # 6C7086 - decorative
-$CtpMauve     = "$ESC[38;2;203;166;247m" # CBA6F7 - primary accent (brand)
-$CtpLavender  = "$ESC[38;2;180;190;254m" # B4BEFE - secondary accent
-$CtpSky       = "$ESC[38;2;137;220;235m" # 89DCEB - headers
-$CtpGreen     = "$ESC[38;2;166;227;161m" # A6E3A1 - success
-$CtpYellow    = "$ESC[38;2;249;226;175m" # F9E2AF - warnings
-$CtpRed       = "$ESC[38;2;243;139;168m" # F38BA8 - errors
-$Reset        = "$ESC[0m"
-$Border       = "=" * 47
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+. (Join-Path $PSScriptRoot 'ComicDiet.Common.ps1')
+
+# winget exit code for "already installed / no applicable upgrade".
+$WingetAlreadyInstalled = -1978335189
 
 # -------------------------------------------------------------------------
-# Helpers
+# Output helpers
 # -------------------------------------------------------------------------
 function Write-Header {
-    Write-Host ""
+    Write-Host ''
     Write-Host "${CtpMauve}$Border${Reset}"
     Write-Host "${CtpSky}          COMICDIET SETUP INSTALLER          ${Reset}"
     Write-Host "${CtpMauve}$Border${Reset}"
-    Write-Host "${CtpOverlay0}   Installing dependencies for ComicDiet.ps1  ${Reset}"
+    Write-Host "${CtpOverlay0}   Installing dependencies for ComicDiet     ${Reset}"
     Write-Host "${CtpMauve}$Border${Reset}"
-    Write-Host ""
+    Write-Host ''
 }
 
-function Write-StepOK($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpGreen}[ OK ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpGreen}[ OK ]${Reset} ${CtpText}$label${Reset}"
+function Write-Step {
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('OK', 'Warn', 'Fail', 'Info')]
+        [string]$Level,
+
+        [Parameter(Mandatory)]
+        [string]$Label,
+
+        [string]$Detail = ''
+    )
+
+    $style = switch ($Level) {
+        'OK'   { @{ Color = $CtpGreen;    Tag = '[ OK ]' } }
+        'Warn' { @{ Color = $CtpYellow;   Tag = '[ !! ]' } }
+        'Fail' { @{ Color = $CtpRed;      Tag = '[ XX ]' } }
+        'Info' { @{ Color = $CtpLavender; Tag = '[ >> ]' } }
     }
+    $suffix = if ($Detail) { " ${CtpOverlay0}$Detail${Reset}" } else { '' }
+    Write-Host "$($style.Color)$($style.Tag)${Reset} ${CtpText}$Label${Reset}$suffix"
 }
 
-function Write-StepWarn($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpYellow}[ !! ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpYellow}[ !! ]${Reset} ${CtpText}$label${Reset}"
+function Write-Indent {
+    param([Parameter(Mandatory)][string]$Text)
+    Write-Host "        ${CtpOverlay0}$Text${Reset}"
+}
+
+function Exit-Setup {
+    <# Prints guidance, waits for Enter so the window stays readable, then exits. #>
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [string[]]$Hint = @(),
+        [int]$ExitCode = 1
+    )
+    Write-Step -Level Fail -Label $Label
+    foreach ($line in $Hint) { Write-Indent $line }
+    Write-Host ''
+    Read-Host 'Press Enter to exit' | Out-Null
+    exit $ExitCode
+}
+
+function Install-WingetPackage {
+    param([Parameter(Mandatory)][string]$Id)
+
+    & winget install --id $Id --silent --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -notin 0, $WingetAlreadyInstalled) {
+        throw "winget exited with code $LASTEXITCODE while installing $Id."
     }
-}
-
-function Write-StepFail($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpRed}[ XX ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpRed}[ XX ]${Reset} ${CtpText}$label${Reset}"
-    }
-}
-
-function Write-StepInfo($label, $detail = "") {
-    if ($detail) {
-        Write-Host "${CtpLavender}[ >> ]${Reset} ${CtpText}$label${Reset} ${CtpOverlay0}$detail${Reset}"
-    } else {
-        Write-Host "${CtpLavender}[ >> ]${Reset} ${CtpText}$label${Reset}"
-    }
-}
-
-function Write-Indent($text) {
-    Write-Host "        ${CtpOverlay0}$text${Reset}"
 }
 
 # -------------------------------------------------------------------------
-# Step 0: PowerShell Version Check and Relaunch
+# Step 0: make sure we run under PowerShell 7+
+# Install.bat starts the built-in Windows PowerShell 5.1, which is enough to
+# get here. The remaining steps and the app itself need PowerShell 7.4+.
 # -------------------------------------------------------------------------
-# setup.ps1 requires only PS 5.1 so Install.bat can launch it via the
-# built-in powershell.exe. If PS7 is already installed, we silently
-# relaunch in it (required for Step 4/5 which use PS7 features).
-# If PS7 is missing entirely, we install it and prompt the user to retry.
+if ($PSVersionTable.PSVersion -lt [version]'7.4') {
+    $pwsh = Find-PowerShell7
 
-if ($PSVersionTable.PSVersion.Major -lt 7) {
-    $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+    if (-not $pwsh) {
+        Write-Header
+        if (-not (Get-Command -Name winget -ErrorAction SilentlyContinue)) {
+            Exit-Setup -Label 'winget not available' `
+                -Hint "Install 'App Installer' from the Microsoft Store, then re-run."
+        }
 
-    if ($pwsh) {
-        # PS7 found - silently relaunch this script in it and exit PS5.
-        $scriptPath = $MyInvocation.MyCommand.Path
-        if (-not $scriptPath) { $scriptPath = $PSCommandPath }
-        & $pwsh.Source -NoProfile -ExecutionPolicy Bypass -File $scriptPath @args
-        exit $LASTEXITCODE
+        Write-Step -Level Info -Label 'PowerShell 7 not found' -Detail 'Installing via winget...'
+        try {
+            Install-WingetPackage -Id 'Microsoft.PowerShell'
+        } catch {
+            Exit-Setup -Label 'PowerShell 7 installation failed' -Hint "$_"
+        }
+        Write-Step -Level OK -Label 'PowerShell 7 installed'
+
+        $pwsh = Find-PowerShell7
+        if (-not $pwsh) {
+            Exit-Setup -Label 'PowerShell 7 installed but not found yet' `
+                -Hint 'Close this window and double-click Install.bat again.' -ExitCode 0
+        }
     }
 
-    # PS7 not installed yet. Show header and handle.
-    Write-Header
-
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-StepFail "winget not available"
-        Write-Indent "Install 'App Installer' from the Microsoft Store, then re-run."
-        Write-Host ""
-        Read-Host "Press Enter to exit"
-        exit 1
-    }
-
-    Write-StepInfo "PowerShell 7 not found" "Installing via winget..."
-    Write-Host ""
-
-    try {
-        winget install `
-            --id Microsoft.PowerShell `
-            --silent `
-            --accept-source-agreements `
-            --accept-package-agreements
-    } catch {
-        Write-StepFail "PowerShell 7 installation failed" "$_"
-        Read-Host "Press Enter to exit"
-        exit 1
-    }
-
-    Write-Host ""
-    Write-StepOK "PowerShell 7 installed"
-    Write-Host ""
-    Write-Host "${CtpYellow} Action required:${Reset} Close this window and double-click ${CtpText}Install.bat${Reset} again."
-    Write-Host ""
-    Read-Host "Press Enter to exit"
-    exit 0
+    & $pwsh -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
+    exit $LASTEXITCODE
 }
 
 # -------------------------------------------------------------------------
-# Running in PS7+. Proceed with full setup.
+# Running in PowerShell 7.4+
 # -------------------------------------------------------------------------
-$ErrorActionPreference = "Stop"
-$ScriptDir    = $PSScriptRoot                                      # scripts/
-$RepoRoot     = Split-Path $ScriptDir -Parent                      # repo root
-$MainScript   = Join-Path $ScriptDir "ComicDiet.ps1"               # GUI (primary)
-$CliScript    = Join-Path $ScriptDir "ComicDiet-CLI.ps1"           # engine (secondary)
-$CjpegliPath  = Join-Path $ScriptDir "cjpegli.exe"                 # downloaded by this script
-$LauncherBat  = Join-Path $RepoRoot  "ComicDiet.bat"               # user-facing launcher
-$7zPath       = "C:\Program Files\7-Zip\7z.exe"
+$ScriptDir    = $PSScriptRoot
+$RepoRoot     = Split-Path -Path $ScriptDir -Parent
+$MainScript   = Join-Path $ScriptDir 'ComicDiet.ps1'
+$CliScript    = Join-Path $ScriptDir 'ComicDiet-CLI.ps1'
+$CjpegliPath  = Join-Path $ScriptDir 'cjpegli.exe'
+$LauncherBat  = Join-Path $RepoRoot  'ComicDiet.bat'
+$UninstallBat = Join-Path $ScriptDir 'Uninstall.bat'
+$UninstallLnk = Join-Path $RepoRoot  'Uninstall.lnk'
+$CustomIcon   = Join-Path $ScriptDir 'ComicDiet.ico'
+$ContextKey   = 'HKCU:\Software\Classes\Directory\shell\ComicDiet'
+$FallbackIcon = Join-Path $env:SystemRoot 'System32\imageres.dll,13'
+$IconLocation = if (Test-Path -LiteralPath $CustomIcon) { "$CustomIcon,0" } else { $FallbackIcon }
 
 Write-Header
 
 # -------------------------------------------------------------------------
-# Step 1: Execution Policy
+# Step 1: execution policy (CurrentUser)
 # -------------------------------------------------------------------------
-Write-StepInfo "Execution policy..."
+Write-Step -Level Info -Label 'Execution policy...'
 try {
-    $current = Get-ExecutionPolicy -Scope CurrentUser
-    if ($current -in @('RemoteSigned', 'Unrestricted', 'Bypass')) {
-        Write-StepOK "Execution policy" "Already set to $current (CurrentUser)"
+    $policy = Get-ExecutionPolicy -Scope CurrentUser
+    if ($policy -in 'RemoteSigned', 'Unrestricted', 'Bypass') {
+        Write-Step -Level OK -Label 'Execution policy' -Detail "Already $policy (CurrentUser)"
     } else {
         Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
-        Write-StepOK "Execution policy" "Set to RemoteSigned (CurrentUser)"
+        Write-Step -Level OK -Label 'Execution policy' -Detail 'Set to RemoteSigned (CurrentUser)'
     }
 } catch {
-    Write-StepWarn "Execution policy" "Could not set automatically - run manually if needed:"
-    Write-Indent "Set-ExecutionPolicy RemoteSigned -Scope CurrentUser"
+    Write-Step -Level Warn -Label 'Execution policy' -Detail 'Could not be set automatically. Run manually if needed:'
+    Write-Indent 'Set-ExecutionPolicy RemoteSigned -Scope CurrentUser'
 }
 
 # -------------------------------------------------------------------------
-# Step 2: Unblock script files
-# Unblocks the Zone.Identifier ADS added when files are downloaded via browser.
-# Git clone skips this; ZIP download does not.
+# Step 2: unblock downloaded scripts (removes the Zone.Identifier stream)
 # -------------------------------------------------------------------------
-Write-StepInfo "Unblocking script files..."
+Write-Step -Level Info -Label 'Unblocking script files...'
 $unblocked = 0
-Get-ChildItem -Path $ScriptDir -Filter "*.ps1" -File -ErrorAction SilentlyContinue | ForEach-Object {
-    try { Unblock-File -Path $_.FullName -ErrorAction Stop; $unblocked++ } catch {}
+foreach ($file in Get-ChildItem -LiteralPath $ScriptDir -Filter '*.ps1' -File) {
+    if (Get-Item -LiteralPath $file.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
+        Unblock-File -LiteralPath $file.FullName
+        $unblocked++
+    }
 }
 if ($unblocked -gt 0) {
-    Write-StepOK "Script files unblocked" "$unblocked file(s)"
+    Write-Step -Level OK -Label 'Script files unblocked' -Detail "$unblocked file(s)"
 } else {
-    Write-StepOK "Script files" "No unblocking needed (likely a git clone)"
+    Write-Step -Level OK -Label 'Script files' -Detail 'No unblocking needed'
 }
 
 # -------------------------------------------------------------------------
-# Step 3: winget availability
+# Step 3: 7-Zip
 # -------------------------------------------------------------------------
-Write-StepInfo "Checking winget..."
-if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-    Write-StepFail "winget not found"
-    Write-Indent "Install 'App Installer' from the Microsoft Store, then re-run."
-    Write-Host ""
-    Read-Host "Press Enter to exit"
-    exit 1
-}
-$wingetVer = (winget --version 2>$null)
-Write-StepOK "winget" "$wingetVer"
-
-# -------------------------------------------------------------------------
-# Step 4: 7-Zip
-# -------------------------------------------------------------------------
-Write-StepInfo "Checking 7-Zip..."
-if (Test-Path $7zPath) {
-    Write-StepOK "7-Zip" "Found at $7zPath"
+Write-Step -Level Info -Label 'Checking 7-Zip...'
+$sevenZip = Find-SevenZip
+if ($sevenZip) {
+    Write-Step -Level OK -Label '7-Zip' -Detail "Found at $sevenZip"
 } else {
-    Write-StepInfo "7-Zip not found" "Installing via winget..."
-    try {
-        winget install `
-            --id 7zip.7zip `
-            --silent `
-            --accept-source-agreements `
-            --accept-package-agreements
-
-        if (Test-Path $7zPath) {
-            Write-StepOK "7-Zip installed" $7zPath
-        } else {
-            # winget may need a PATH refresh before the exe is visible
-            Write-StepWarn "7-Zip installed but path not verified yet" "May require a shell restart"
-        }
-    } catch {
-        Write-StepFail "7-Zip installation failed" "$_"
-        Write-Indent "Download manually from https://7-zip.org and install to the default path."
-        Write-Host ""
-        Read-Host "Press Enter to exit"
-        exit 1
+    if (-not (Get-Command -Name winget -ErrorAction SilentlyContinue)) {
+        Exit-Setup -Label 'winget not found' `
+            -Hint "Install 'App Installer' from the Microsoft Store, or install 7-Zip from https://7-zip.org, then re-run."
     }
-}
-
-# -------------------------------------------------------------------------
-# Step 5: cjpegli.exe
-# Downloads from the official libjxl GitHub release. Extracts cjpegli.exe
-# into the same folder as ComicDiet.ps1. Displays SHA-256 for verification.
-# -------------------------------------------------------------------------
-Write-StepInfo "Checking cjpegli.exe..."
-
-if (Test-Path $CjpegliPath) {
-    $existingHash = (Get-FileHash $CjpegliPath -Algorithm SHA256).Hash
-    Write-StepOK "cjpegli.exe" "Already present"
-    Write-Indent "SHA-256: $existingHash"
-    Write-Indent "To upgrade, delete cjpegli.exe and re-run setup."
-} else {
-    Write-StepInfo "Fetching latest libjxl release from GitHub..."
-
+    Write-Step -Level Info -Label '7-Zip not found' -Detail 'Installing via winget...'
     try {
-        $apiUrl  = "https://api.github.com/repos/libjxl/libjxl/releases/latest"
-        $headers = @{
-            "User-Agent" = "ComicDiet-Setup/1.0"
-            "Accept"     = "application/vnd.github+json"
-        }
-
-        $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers
-        $version = $release.tag_name
-
-        # Find the Windows x64 zip. Typical name: jxl-x64-windows-static.zip
-        $asset = $release.assets | Where-Object {
-            $_.name -match "windows" -and
-            $_.name -match "x64"     -and
-            $_.name -match "\.zip$"
-        } | Select-Object -First 1
-
-        if (-not $asset) {
-            Write-StepFail "No Windows x64 zip found in libjxl $version release"
-            Write-Indent "Download cjpegli.exe manually from:"
-            Write-Indent "https://github.com/libjxl/libjxl/releases/latest"
-            Write-Indent "Place it in: $ScriptDir"
-            Write-Host ""
-            Read-Host "Press Enter to exit"
-            exit 1
-        }
-
-        $sizeMB = [math]::Round($asset.size / 1MB, 1)
-        Write-StepOK "libjxl release" "$version - $($asset.name) ($sizeMB MB)"
-        Write-StepInfo "Downloading..."
-
-        $TempDir = Join-Path $env:TEMP "ComicDiet_Setup_$([guid]::NewGuid())"
-        New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
-        $ZipPath = Join-Path $TempDir $asset.name
-
-        try {
-            Invoke-WebRequest `
-                -Uri $asset.browser_download_url `
-                -OutFile $ZipPath `
-                -Headers $headers `
-                -ProgressAction Continue
-
-            Write-StepInfo "Extracting cjpegli.exe..."
-            Expand-Archive -Path $ZipPath -DestinationPath $TempDir -Force
-
-            $found = Get-ChildItem -Path $TempDir -Filter "cjpegli.exe" -Recurse -File |
-                     Select-Object -First 1
-
-            if (-not $found) {
-                Write-StepFail "cjpegli.exe not found inside $($asset.name)"
-                Write-Indent "The release asset structure may have changed."
-                Write-Indent "Please report this at: https://github.com/YOUR_USERNAME/ComicDiet/issues"
-                exit 1
-            }
-
-            Copy-Item -Path $found.FullName -Destination $CjpegliPath -Force
-
-            $hash = (Get-FileHash $CjpegliPath -Algorithm SHA256).Hash
-            Write-StepOK "cjpegli.exe installed" $CjpegliPath
-            Write-Indent "Version : $version"
-            Write-Indent "SHA-256 : $hash"
-            Write-Indent "Verify  : https://github.com/libjxl/libjxl/releases/tag/$version"
-
-        } finally {
-            Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-
+        Install-WingetPackage -Id '7zip.7zip'
     } catch {
-        Write-StepFail "Download failed" "$_"
-        Write-Indent "Check your internet connection and try again."
-        Write-Indent "Or download cjpegli.exe manually from:"
-        Write-Indent "https://github.com/libjxl/libjxl/releases/latest"
-        Write-Indent "and place it in: $ScriptDir"
-        Write-Host ""
-        Read-Host "Press Enter to exit"
-        exit 1
+        Exit-Setup -Label '7-Zip installation failed' -Hint "$_", 'Install it manually from https://7-zip.org and re-run.'
     }
-}
 
-# -------------------------------------------------------------------------
-# Step 6: Right-click context menu (optional)
-# Registers under HKCU - no admin required.
-# -------------------------------------------------------------------------
-Write-Host ""
-$regKey  = "HKCU:\Software\Classes\Directory\shell\ComicDiet"
-$already = Test-Path $regKey
-
-if ($already) {
-    Write-StepOK "Context menu" "Already registered ('Optimize with ComicDiet')"
-    Write-Host "${CtpOverlay0}   To remove it, delete: $regKey${Reset}"
-} else {
-    Write-Host "${CtpText} Add 'Optimize with ComicDiet' to folder right-click menu?${Reset} ${CtpOverlay0}(y/N)${Reset} " -NoNewline
-    $answer = $Host.UI.ReadLine()
-
-    if ($answer -match "^[Yy]$") {
-        try {
-            # Icon: prefer custom ComicDiet.ico, fall back to imageres.dll
-            $customIco = Join-Path $ScriptDir "ComicDiet.ico"
-            $ctxIcon   = if (Test-Path $customIco) {
-                "$customIco,0"
-            } else {
-                "$env:SystemRoot\System32\imageres.dll,13"
-            }
-
-            New-Item -Path $regKey -Force | Out-Null
-            Set-ItemProperty -Path $regKey -Name "(default)" -Value "Optimize with ComicDiet"
-            Set-ItemProperty -Path $regKey -Name "Icon"      -Value $ctxIcon
-
-            New-Item -Path "$regKey\command" -Force | Out-Null
-            Set-ItemProperty -Path "$regKey\command" -Name "(default)" `
-                -Value "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$MainScript`" -Source `"%1`""
-
-            Write-StepOK "Context menu registered" "Right-click any folder > Optimize with ComicDiet"
-        } catch {
-            Write-StepWarn "Context menu registration failed" "$_"
-        }
+    $sevenZip = Find-SevenZip
+    if ($sevenZip) {
+        Write-Step -Level OK -Label '7-Zip installed' -Detail $sevenZip
     } else {
-        Write-Host "${CtpOverlay0}   Skipped. You can re-run setup anytime to add it.${Reset}"
+        Write-Step -Level Warn -Label '7-Zip installed but not located yet' -Detail 'A shell restart may be needed'
     }
 }
 
 # -------------------------------------------------------------------------
-# Step 7: Desktop shortcut (optional)
-# Creates a .lnk on the Desktop pointing to ComicDiet.bat.
-# Uses ComicDiet.ico if present, falls back to imageres.dll (system icon).
+# Step 4: cjpegli.exe
+# libjxl dropped cjpegli.exe from its Windows builds after v0.11.x, so the
+# newest release is not always usable. Walk releases newest-first and take
+# the first whose Windows x64 zip contains it. A ranged read of the zip's
+# central directory finds it without downloading the whole 40 MB archive.
 # -------------------------------------------------------------------------
-Write-Host ""
-Write-Host "${CtpText} Create a Desktop shortcut for ComicDiet?${Reset} ${CtpOverlay0}(y/N)${Reset} " -NoNewline
-$shortcutAnswer = $Host.UI.ReadLine()
+function Test-ZipContainsEntry {
+    <# Ranged-reads the tail of a remote zip and looks for a file name in its central directory. #>
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$EntryName,
+        [Parameter(Mandatory)][long]$Size,
+        [Parameter(Mandatory)][hashtable]$Headers
+    )
 
-if ($shortcutAnswer -match "^[Yy]$") {
+    # The CDN rejects suffix ranges ("bytes=-N"), so ask for explicit offsets.
+    $tail = [math]::Min($Size, 262144)
+    $rangeHeaders = $Headers.Clone()
+    $rangeHeaders['Range'] = "bytes=$($Size - $tail)-$($Size - 1)"
     try {
-        $lnkPath = Join-Path ([System.Environment]::GetFolderPath("Desktop")) "ComicDiet.lnk"
-        $WshShell = New-Object -ComObject WScript.Shell
-        $lnk = $WshShell.CreateShortcut($lnkPath)
-        $lnk.TargetPath       = $LauncherBat
-        $lnk.WorkingDirectory = $RepoRoot
-        $lnk.Description      = "ComicDiet - Comic Archive Optimizer"
+        $response = Invoke-WebRequest -Uri $Uri -Headers $rangeHeaders -ErrorAction Stop
+        if ($response.StatusCode -ne 206) { return $null }   # range ignored: caller falls back
+        $text = [System.Text.Encoding]::Latin1.GetString([byte[]]$response.Content)
+        return $text.Contains($EntryName)
+    } catch {
+        return $null                                         # unknown: caller falls back
+    }
+}
 
-        $customIco = Join-Path $ScriptDir "ComicDiet.ico"
-        $lnk.IconLocation = if (Test-Path $customIco) {
-            "$customIco,0"
-        } else {
-            "$env:SystemRoot\System32\imageres.dll,13"
+function Install-Cjpegli {
+    param([Parameter(Mandatory)][string]$Destination)
+
+    $headers  = @{ 'User-Agent' = 'ComicDiet-Setup/2.0'; 'Accept' = 'application/vnd.github+json' }
+    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/libjxl/libjxl/releases?per_page=10' -Headers $headers
+
+    foreach ($release in $releases) {
+        if ($release.prerelease -or $release.draft) { continue }
+        $tag = $release.tag_name
+
+        # Prefer the static build: one self-contained exe, no DLL dependencies.
+        $asset = $release.assets |
+            Where-Object { $_.name -match 'windows' -and $_.name -match 'x64' -and $_.name -match '\.zip$' } |
+            Sort-Object { $_.name -notmatch 'static' } |
+            Select-Object -First 1
+        if (-not $asset) { continue }
+
+        $hasEntry = Test-ZipContainsEntry -Uri $asset.browser_download_url -EntryName 'cjpegli.exe' -Size $asset.size -Headers $headers
+        if ($hasEntry -eq $false) {
+            Write-Indent "$tag has no cjpegli.exe, trying an older release..."
+            continue
         }
 
-        $lnk.Save()
-        Write-StepOK "Desktop shortcut created" $lnkPath
+        $sizeMb = [math]::Round($asset.size / 1MB, 1)
+        Write-Step -Level Info -Label "Downloading libjxl $tag" -Detail "$($asset.name) ($sizeMb MB)"
+
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "ComicDiet_Setup_$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $tempDir | Out-Null
+        try {
+            $zipPath = Join-Path $tempDir $asset.name
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
+
+            # GitHub publishes a per-asset digest ("sha256:<hex>"). Verify it when present.
+            $digestProp = $asset.PSObject.Properties['digest']
+            $digest     = if ($digestProp) { [string]$digestProp.Value } else { '' }
+            $zipHash    = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+            if ($digest -match '^sha256:(?<hex>[0-9a-fA-F]{64})$') {
+                if ($zipHash -ne $Matches['hex']) {
+                    throw "SHA-256 mismatch for $($asset.name): expected $($Matches['hex']), got $zipHash."
+                }
+                Write-Step -Level OK -Label 'Download verified' -Detail "SHA-256 matches GitHub's published digest"
+            } else {
+                Write-Step -Level Warn -Label 'No published digest' -Detail "Zip SHA-256: $zipHash"
+            }
+
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+                $entry = $zip.Entries | Where-Object { $_.Name -eq 'cjpegli.exe' } | Select-Object -First 1
+                if (-not $entry) {
+                    Write-Indent "$tag zip has no cjpegli.exe, trying an older release..."
+                    continue
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $Destination, $true)
+            } finally {
+                $zip.Dispose()
+            }
+        } finally {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        $exeHash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
+        Write-Step -Level OK -Label 'cjpegli.exe installed' -Detail $Destination
+        Write-Indent "Version : $tag"
+        Write-Indent "SHA-256 : $exeHash"
+        Write-Indent "Verify  : https://github.com/libjxl/libjxl/releases/tag/$tag"
+        return
+    }
+
+    throw 'No recent libjxl release contains cjpegli.exe.'
+}
+
+Write-Step -Level Info -Label 'Checking cjpegli.exe...'
+if (Test-Path -LiteralPath $CjpegliPath -PathType Leaf) {
+    Write-Step -Level OK -Label 'cjpegli.exe' -Detail 'Already present'
+    Write-Indent "SHA-256: $((Get-FileHash -LiteralPath $CjpegliPath -Algorithm SHA256).Hash)"
+    Write-Indent 'To upgrade, delete cjpegli.exe and re-run setup.'
+} else {
+    try {
+        Install-Cjpegli -Destination $CjpegliPath
     } catch {
-        Write-StepWarn "Shortcut creation failed" "$_"
+        Exit-Setup -Label 'cjpegli.exe download failed' -Hint @(
+            "$_",
+            'Check your internet connection and try again, or download it manually:',
+            'https://github.com/libjxl/libjxl/releases/tag/v0.11.2  (jxl-x64-windows-static.zip, bin\cjpegli.exe)',
+            "and place it in: $ScriptDir"
+        )
+    }
+}
+
+# -------------------------------------------------------------------------
+# Step 5: folder right-click menu (optional, HKCU, no admin needed)
+# -------------------------------------------------------------------------
+Write-Host ''
+$pwshExe        = Find-PowerShell7
+$contextCommand = "`"$pwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$MainScript`" -Source `"%1`""
+$commandKey     = "$ContextKey\command"
+
+function Register-ContextMenu {
+    New-Item -Path $ContextKey -Force | Out-Null
+    Set-ItemProperty -LiteralPath $ContextKey -Name '(default)' -Value 'Optimize with ComicDiet'
+    Set-ItemProperty -LiteralPath $ContextKey -Name 'Icon' -Value $IconLocation
+    New-Item -Path $commandKey -Force | Out-Null
+    Set-ItemProperty -LiteralPath $commandKey -Name '(default)' -Value $contextCommand
+}
+
+if (Test-Path -LiteralPath $ContextKey) {
+    $registered = (Get-ItemProperty -LiteralPath $commandKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+    if ($registered -eq $contextCommand) {
+        Write-Step -Level OK -Label 'Context menu' -Detail "Already registered ('Optimize with ComicDiet')"
+    } elseif (Read-YesNo -Prompt 'The folder right-click entry points to an old location. Update it?') {
+        try {
+            Register-ContextMenu
+            Write-Step -Level OK -Label 'Context menu updated'
+        } catch {
+            Write-Step -Level Warn -Label 'Context menu update failed' -Detail "$_"
+        }
+    }
+} elseif (Read-YesNo -Prompt "Add 'Optimize with ComicDiet' to the folder right-click menu?") {
+    try {
+        Register-ContextMenu
+        Write-Step -Level OK -Label 'Context menu registered' -Detail 'Right-click any folder > Optimize with ComicDiet'
+    } catch {
+        Write-Step -Level Warn -Label 'Context menu registration failed' -Detail "$_"
+    }
+} else {
+    Write-Host "${CtpOverlay0}   Skipped. Re-run setup any time to add it.${Reset}"
+}
+
+# -------------------------------------------------------------------------
+# Shortcut helper (COM objects are released explicitly)
+# -------------------------------------------------------------------------
+function Save-Shortcut {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][string]$Description,
+        [Parameter(Mandatory)][string]$Icon
+    )
+
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $link = $shell.CreateShortcut($Path)
+        $link.TargetPath       = $Target
+        $link.WorkingDirectory = $WorkingDirectory
+        $link.Description      = $Description
+        $link.IconLocation     = $Icon
+        $link.Save()
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($link)
+    } finally {
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+}
+
+# -------------------------------------------------------------------------
+# Step 6: Desktop shortcut (optional)
+# -------------------------------------------------------------------------
+Write-Host ''
+if (Read-YesNo -Prompt 'Create a Desktop shortcut for ComicDiet?') {
+    try {
+        $desktopLink = Join-Path ([System.Environment]::GetFolderPath('Desktop')) 'ComicDiet.lnk'
+        Save-Shortcut -Path $desktopLink -Target $LauncherBat -WorkingDirectory $RepoRoot `
+            -Description 'ComicDiet - Comic Archive Optimizer' -Icon $IconLocation
+        Write-Step -Level OK -Label 'Desktop shortcut created' -Detail $desktopLink
+    } catch {
+        Write-Step -Level Warn -Label 'Shortcut creation failed' -Detail "$_"
     }
 } else {
     Write-Host "${CtpOverlay0}   Skipped.${Reset}"
 }
 
 # -------------------------------------------------------------------------
-# Step 8: Uninstall shortcut in repo root
-# Always created - not optional. Gives Uninstall.bat a recycle bin icon
-# in Explorer without modifying any system-wide file associations.
-# Icon: shell32.dll index 31 = empty recycle bin (stable across Windows 10/11).
+# Step 7: Uninstall.lnk in the repo root (always created)
+# shell32.dll index 31 is the recycle-bin icon on Windows 10/11.
 # -------------------------------------------------------------------------
-$UninstallBat = Join-Path $ScriptDir "Uninstall.bat"
-$UninstallLnk = Join-Path $RepoRoot "Uninstall.lnk"
-
-if (Test-Path $UninstallBat) {
+if (Test-Path -LiteralPath $UninstallBat) {
     try {
-        $wsh2  = New-Object -ComObject WScript.Shell
-        $ulnk  = $wsh2.CreateShortcut($UninstallLnk)
-        $ulnk.TargetPath       = $UninstallBat
-        $ulnk.WorkingDirectory = $RepoRoot
-        $ulnk.Description      = "Uninstall ComicDiet"
-        $ulnk.IconLocation     = "$env:SystemRoot\System32\shell32.dll,31"
-        $ulnk.Save()
-        Write-StepOK "Uninstall shortcut created" $UninstallLnk
+        Save-Shortcut -Path $UninstallLnk -Target $UninstallBat -WorkingDirectory $RepoRoot `
+            -Description 'Uninstall ComicDiet' -Icon (Join-Path $env:SystemRoot 'System32\shell32.dll,31')
+        Write-Step -Level OK -Label 'Uninstall shortcut created' -Detail $UninstallLnk
     } catch {
-        Write-StepWarn "Uninstall shortcut" "Could not create: $_"
+        Write-Step -Level Warn -Label 'Uninstall shortcut' -Detail "Could not create: $_"
     }
 } else {
-    Write-StepWarn "Uninstall shortcut" "Uninstall.bat not found at repo root - skipping"
+    Write-Step -Level Warn -Label 'Uninstall shortcut' -Detail 'scripts\Uninstall.bat not found, skipping'
 }
 
 # -------------------------------------------------------------------------
-# Final Summary
+# Summary
 # -------------------------------------------------------------------------
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpMauve}$Border${Reset}"
 Write-Host "${CtpGreen}             SETUP COMPLETE                   ${Reset}"
 Write-Host "${CtpMauve}$Border${Reset}"
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpText} ComicDiet is ready.${Reset}"
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpOverlay0}   Double-click ComicDiet.bat to open the app.${Reset}"
-if (Test-Path $regKey) {
+if (Test-Path -LiteralPath $ContextKey) {
     Write-Host "${CtpOverlay0}   Or right-click any folder > Optimize with ComicDiet${Reset}"
 }
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpText} CLI (advanced):${Reset}"
 Write-Host "${CtpOverlay0}   pwsh -File `"$CliScript`" -Source `"C:\Path\To\Comics`"${Reset}"
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpText} CLI flags:${Reset}"
 Write-Host "${CtpOverlay0}   -DryRun        Preview without modifying files${Reset}"
 Write-Host "${CtpOverlay0}   -KeepOriginals Skip moving originals to Recycle Bin${Reset}"
-Write-Host ""
+Write-Host ''
 Write-Host "${CtpMauve}$Border${Reset}"
-Write-Host ""
+Write-Host ''
 
-Read-Host "Press Enter to exit"
+Read-Host 'Press Enter to exit' | Out-Null

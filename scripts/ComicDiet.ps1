@@ -10,10 +10,15 @@
     Windows Explorer context menu with a folder pre-populated.
 #>
 
+[CmdletBinding()]
 param(
     # Optional: pre-populate source field (used by the Explorer context menu).
-    [string]$Source = ""
+    [string]$Source = ''
 )
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'ComicDiet.Common.ps1')
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -24,38 +29,45 @@ Add-Type -AssemblyName System.Drawing
 # https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md
 # Mauve is the primary accent (per the style guide's default).
 # -------------------------------------------------------------------------
-function CtpC([string]$hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
+function ConvertTo-Color([string]$hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
 
 # Surface hierarchy: Crust < Mantle < Base < Surface0 < Surface1 < Surface2
-$CtpBase     = CtpC "#1e1e2e"   # main window background
-$CtpMantle   = CtpC "#181825"   # inputs, log area
-$CtpSurface0 = CtpC "#313244"   # raised surfaces, log header
-$CtpSurface1 = CtpC "#45475a"   # hover / drag-over state
+$ClrBase     = ConvertTo-Color "#1e1e2e"   # main window background
+$ClrMantle   = ConvertTo-Color "#181825"   # inputs, log area
+$ClrSurface0 = ConvertTo-Color "#313244"   # raised surfaces, log header
 
 # Text hierarchy: Text > Subtext1 > Subtext0 > Overlay2 > Overlay1 > Overlay0
-$CtpText     = CtpC "#cdd6f4"   # primary text  - AAA on all surfaces
-$CtpSubtext0 = CtpC "#a6adc8"   # muted text    - AA on all surfaces
-$CtpOverlay0 = CtpC "#6c7086"   # decorative only (separators, borders)
+$ClrText     = ConvertTo-Color "#cdd6f4"   # primary text  - AAA on all surfaces
+$ClrSubtext0 = ConvertTo-Color "#a6adc8"   # muted text    - AA on all surfaces
+$ClrOverlay0 = ConvertTo-Color "#6c7086"   # decorative only (separators, borders)
 
 # Accents - per style guide, Mauve is the default brand accent
-$CtpMauve    = CtpC "#cba6f7"   # primary brand / borders / title
-$CtpLavender = CtpC "#b4befe"   # secondary accent / repack phase
-$CtpSky      = CtpC "#89dceb"   # headers / optimize phase
-$CtpGreen    = CtpC "#a6e3a1"   # success
-$CtpRed      = CtpC "#f38ba8"   # errors
-$CtpYellow   = CtpC "#f9e2af"   # warnings
-$CtpPeach    = CtpC "#fab387"   # extract phase
-$CtpTeal     = CtpC "#94e2d5"   # informational (WebP notice - matches CLI)
+$ClrMauve    = ConvertTo-Color "#cba6f7"   # primary brand / borders / title
+$ClrLavender = ConvertTo-Color "#b4befe"   # secondary accent / repack phase
+$ClrSky      = ConvertTo-Color "#89dceb"   # headers / optimize phase
+$ClrGreen    = ConvertTo-Color "#a6e3a1"   # success
+$ClrRed      = ConvertTo-Color "#f38ba8"   # errors
+$ClrYellow   = ConvertTo-Color "#f9e2af"   # warnings
+$ClrPeach    = ConvertTo-Color "#fab387"   # extract phase
+$ClrTeal     = ConvertTo-Color "#94e2d5"   # informational (WebP notice - matches CLI)
 
 # -------------------------------------------------------------------------
 # Paths
 # -------------------------------------------------------------------------
 $ScriptDir          = $PSScriptRoot
-$MainScript         = Join-Path $ScriptDir "ComicDiet-CLI.ps1"
+$CliScript          = Join-Path $ScriptDir "ComicDiet-CLI.ps1"
 $SupportedExts      = @(".cbr", ".cbz", ".cb7", ".cbt")  # mirrors ComicDiet-CLI.ps1
 $script:SelectedItems = @()   # holds validated paths (folders and/or files)
 
-if (-not (Test-Path $MainScript)) {
+function Test-SupportedSource([string]$path) {
+    # Folders are always accepted; files only with a supported archive extension.
+    # -LiteralPath: comic names are full of [brackets], which -Path treats as wildcards.
+    if (Test-Path -LiteralPath $path -PathType Container) { return $true }
+    return (Test-Path -LiteralPath $path -PathType Leaf) -and
+           ($SupportedExts -contains [System.IO.Path]::GetExtension($path).ToLowerInvariant())
+}
+
+if (-not (Test-Path -LiteralPath $CliScript)) {
     [System.Windows.Forms.MessageBox]::Show(
         "ComicDiet-CLI.ps1 not found in:`n$ScriptDir`n`nPlace ComicDiet.ps1 and ComicDiet-CLI.ps1 in the same folder.",
         "ComicDiet",
@@ -75,7 +87,6 @@ $FontUIB   = [System.Drawing.Font]::new("Segoe UI",  9, [System.Drawing.FontStyl
 $FontMono  = [System.Drawing.Font]::new($monoFace,   9)
 $FontMonoS = [System.Drawing.Font]::new($monoFace,   8)
 $FontSmall = [System.Drawing.Font]::new("Segoe UI",  8)
-$FontLog   = [System.Drawing.Font]::new("Segoe UI",  8)
 
 # -------------------------------------------------------------------------
 # Tooltips
@@ -89,14 +100,14 @@ $Tips.ReshowDelay  = 200
 # Single source of truth for all input paths. Called by every selection
 # entry-point (drag-drop, browse, typed path) to keep state consistent.
 # -------------------------------------------------------------------------
-function Update-Selection([string[]]$items) {
-    $script:SelectedItems = @($items | Where-Object { $_ -and (Test-Path $_) })
+function Sync-Selection([string[]]$items) {
+    $script:SelectedItems = @($items | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     $count = $script:SelectedItems.Count
 
     if ($count -eq 0) {
         $TxtSource.Text        = ""
         $BtnRun.Enabled        = $false
-        $StatusLabel.ForeColor = $CtpSubtext0
+        $StatusLabel.ForeColor = $ClrSubtext0
         $StatusLabel.Text      = "Ready"
         return
     }
@@ -104,12 +115,12 @@ function Update-Selection([string[]]$items) {
     if ($count -eq 1) {
         $TxtSource.Text        = $script:SelectedItems[0]
         $name = [System.IO.Path]::GetFileName($script:SelectedItems[0])
-        $StatusLabel.ForeColor = $CtpSky
+        $StatusLabel.ForeColor = $ClrSky
         $StatusLabel.Text      = "Source: $name"
     } else {
         $TxtSource.Text        = "$count archives selected"
         $name = [System.IO.Path]::GetFileName($script:SelectedItems[0])
-        $StatusLabel.ForeColor = $CtpSky
+        $StatusLabel.ForeColor = $ClrSky
         $StatusLabel.Text      = "$count archives selected  -  first: $name"
     }
     $BtnRun.Enabled = $true
@@ -123,14 +134,14 @@ $Form.Text            = "ComicDiet"
 $Form.Size            = [System.Drawing.Size]::new(800, 560)
 $Form.MinimumSize     = [System.Drawing.Size]::new(660, 440)
 $Form.StartPosition   = "CenterScreen"
-$Form.BackColor       = $CtpBase
-$Form.ForeColor       = $CtpText
+$Form.BackColor       = $ClrBase
+$Form.ForeColor       = $ClrText
 $Form.Font            = $FontUI
 $Form.FormBorderStyle = "Sizable"
 $Form.KeyPreview      = $true
 $Form.AllowDrop       = $true   # whole window is a drop target
 
-# ── Window icon ──────────────────────────────────────────────────────────────
+# -- Window icon ------------------------------------------------------------
 # Checks for ComicDiet.ico next to this script (user-supplied custom icon).
 # Falls back to extracting an icon from imageres.dll (ships on every Windows).
 # Fails silently so a missing icon never crashes the GUI.
@@ -157,7 +168,7 @@ try {
             $Form.Icon = [System.Drawing.Icon]::FromHandle($large[0])
         }
     }
-} catch { }
+} catch { Write-Verbose "Window icon unavailable: $_" }
 
 # -------------------------------------------------------------------------
 # Keyboard shortcuts
@@ -178,19 +189,19 @@ $Form.Add_KeyDown({
 # StatusStrip (bottom of window)
 # -------------------------------------------------------------------------
 $StatusStrip           = [System.Windows.Forms.StatusStrip]::new()
-$StatusStrip.BackColor = $CtpMantle
+$StatusStrip.BackColor = $ClrMantle
 $StatusStrip.SizingGrip = $true
 
 $StatusLabel           = [System.Windows.Forms.ToolStripStatusLabel]::new()
 $StatusLabel.Text      = "Ready"
-$StatusLabel.ForeColor = $CtpSubtext0
+$StatusLabel.ForeColor = $ClrSubtext0
 $StatusLabel.Font      = $FontSmall
 $StatusLabel.Spring    = $true
 $StatusLabel.TextAlign = "MiddleLeft"
 
 $StatusTime            = [System.Windows.Forms.ToolStripStatusLabel]::new()
 $StatusTime.Text       = ""
-$StatusTime.ForeColor  = $CtpSubtext0
+$StatusTime.ForeColor  = $ClrSubtext0
 $StatusTime.Font       = $FontSmall
 $StatusTime.TextAlign  = "MiddleRight"
 
@@ -202,19 +213,19 @@ $StatusStrip.Items.AddRange(@($StatusLabel, $StatusTime))
 $PanelTop           = [System.Windows.Forms.Panel]::new()
 $PanelTop.Dock      = "Top"
 $PanelTop.Height    = 52
-$PanelTop.BackColor = $CtpBase
+$PanelTop.BackColor = $ClrBase
 
 $LblTitle           = [System.Windows.Forms.Label]::new()
 $LblTitle.Text      = "ComicDiet"
 $LblTitle.Font      = [System.Drawing.Font]::new("Segoe UI", 18, [System.Drawing.FontStyle]::Bold)
-$LblTitle.ForeColor = $CtpMauve
+$LblTitle.ForeColor = $ClrMauve
 $LblTitle.AutoSize  = $true
 $LblTitle.Location  = [System.Drawing.Point]::new(16, 8)
 
 $LblSub             = [System.Windows.Forms.Label]::new()
 $LblSub.Text        = "Comic Archive Optimizer"
 $LblSub.Font        = $FontUI
-$LblSub.ForeColor   = $CtpSubtext0
+$LblSub.ForeColor   = $ClrSubtext0
 $LblSub.AutoSize    = $true
 $LblSub.Location    = [System.Drawing.Point]::new(164, 20)
 
@@ -228,21 +239,21 @@ $PanelTop.Controls.AddRange(@($LblTitle, $LblSub))
 $PanelFolder           = [System.Windows.Forms.Panel]::new()
 $PanelFolder.Dock      = "Top"
 $PanelFolder.Height    = 72
-$PanelFolder.BackColor = $CtpBase
+$PanelFolder.BackColor = $ClrBase
 $PanelFolder.Padding   = [System.Windows.Forms.Padding]::new(16, 6, 16, 4)
 
 $LblSourceCaption           = [System.Windows.Forms.Label]::new()
 $LblSourceCaption.Text      = "Source folder"
 $LblSourceCaption.Font      = $FontSmall
-$LblSourceCaption.ForeColor = $CtpSubtext0
+$LblSourceCaption.ForeColor = $ClrSubtext0
 $LblSourceCaption.AutoSize  = $true
 $LblSourceCaption.Location  = [System.Drawing.Point]::new(16, 6)
 
 $TxtSource                  = [System.Windows.Forms.TextBox]::new()
 $TxtSource.PlaceholderText  = "Drag a folder here or click Browse..."
 $TxtSource.Font             = $FontMono
-$TxtSource.BackColor        = $CtpMantle
-$TxtSource.ForeColor        = $CtpText
+$TxtSource.BackColor        = $ClrMantle
+$TxtSource.ForeColor        = $ClrText
 $TxtSource.BorderStyle      = "FixedSingle"
 $TxtSource.Height           = 26
 $TxtSource.Anchor           = "Left,Right,Top"
@@ -253,10 +264,10 @@ $TxtSource.AllowDrop        = $true   # also accepts drops directly
 $BtnBrowse                  = [System.Windows.Forms.Button]::new()
 $BtnBrowse.Text             = "Browse..."
 $BtnBrowse.Font             = $FontUI
-$BtnBrowse.BackColor        = $CtpSurface0
-$BtnBrowse.ForeColor        = $CtpText
+$BtnBrowse.BackColor        = $ClrSurface0
+$BtnBrowse.ForeColor        = $ClrText
 $BtnBrowse.FlatStyle        = "Flat"
-$BtnBrowse.FlatAppearance.BorderColor = $CtpSubtext0
+$BtnBrowse.FlatAppearance.BorderColor = $ClrSubtext0
 $BtnBrowse.Height           = 26
 $BtnBrowse.Width            = 90
 $BtnBrowse.Anchor           = "Right,Top"
@@ -267,7 +278,7 @@ $Tips.SetToolTip($BtnBrowse, "Open folder picker")
 $LblHelper                  = [System.Windows.Forms.Label]::new()
 $LblHelper.Text             = "Optimized archives are saved to an 'Optimized Comics' subfolder inside the source."
 $LblHelper.Font             = $FontSmall
-$LblHelper.ForeColor        = $CtpSubtext0
+$LblHelper.ForeColor        = $ClrSubtext0
 $LblHelper.AutoSize         = $true
 $LblHelper.Location         = [System.Drawing.Point]::new(16, 54)
 
@@ -275,11 +286,11 @@ $LblHelper.Location         = [System.Drawing.Point]::new(16, 54)
 $BtnBrowse.Add_Click({
     $dlg = [System.Windows.Forms.FolderBrowserDialog]::new()
     $dlg.Description = "Select the folder containing comic archives"
-    if ($script:SelectedItems.Count -eq 1 -and (Test-Path $script:SelectedItems[0] -PathType Container)) {
+    if ($script:SelectedItems.Count -eq 1 -and (Test-Path -LiteralPath $script:SelectedItems[0] -PathType Container)) {
         $dlg.SelectedPath = $script:SelectedItems[0]
     }
     if ($dlg.ShowDialog() -eq "OK") {
-        Update-Selection @($dlg.SelectedPath)
+        Sync-Selection @($dlg.SelectedPath)
     }
 })
 
@@ -288,10 +299,8 @@ $BtnBrowse.Add_Click({
 $TxtSource.Add_TextChanged({
     $val = $TxtSource.Text.Trim()
     if (-not $val -or $val -match "^\d+ archives selected$") { return }
-    $isFolder = Test-Path $val -PathType Container
-    $isFile   = (Test-Path $val -PathType Leaf) -and ($SupportedExts -contains [System.IO.Path]::GetExtension($val).ToLower())
-    if ($isFolder -or $isFile) {
-        Update-Selection @($val)
+    if (Test-SupportedSource $val) {
+        Sync-Selection @($val)
     } else {
         $BtnRun.Enabled = $false
     }
@@ -311,12 +320,12 @@ $PanelFolder.Controls.AddRange(@($LblSourceCaption, $TxtSource, $BtnBrowse, $Lbl
 $PanelOpts           = [System.Windows.Forms.Panel]::new()
 $PanelOpts.Dock      = "Top"
 $PanelOpts.Height    = 32
-$PanelOpts.BackColor = $CtpBase
+$PanelOpts.BackColor = $ClrBase
 $PanelOpts.Padding   = [System.Windows.Forms.Padding]::new(16, 4, 16, 4)
 
 $ChkKeepOriginals            = [System.Windows.Forms.CheckBox]::new()
 $ChkKeepOriginals.Text       = "Keep Originals"
-$ChkKeepOriginals.ForeColor  = $CtpText
+$ChkKeepOriginals.ForeColor  = $ClrText
 $ChkKeepOriginals.AutoSize   = $true
 $ChkKeepOriginals.Location   = [System.Drawing.Point]::new(16, 7)
 $ChkKeepOriginals.Checked    = $true   # safe default: user must explicitly opt-in to trashing originals
@@ -331,14 +340,14 @@ $PanelOpts.Controls.Add($ChkKeepOriginals)
 $PanelButtons           = [System.Windows.Forms.Panel]::new()
 $PanelButtons.Dock      = "Top"
 $PanelButtons.Height    = 44
-$PanelButtons.BackColor = $CtpBase
+$PanelButtons.BackColor = $ClrBase
 $PanelButtons.Padding   = [System.Windows.Forms.Padding]::new(16, 6, 16, 6)
 
 $BtnRun                 = [System.Windows.Forms.Button]::new()
 $BtnRun.Text            = "Optimize Comics"
 $BtnRun.Font            = $FontUIB
-$BtnRun.BackColor       = $CtpMauve
-$BtnRun.ForeColor       = $CtpBase
+$BtnRun.BackColor       = $ClrMauve
+$BtnRun.ForeColor       = $ClrBase
 $BtnRun.FlatStyle       = "Flat"
 $BtnRun.FlatAppearance.BorderSize = 0
 $BtnRun.Height          = 32
@@ -363,7 +372,7 @@ $ProgressBar.Height                 = 3
 $ProgressBar.Style                  = "Marquee"
 $ProgressBar.MarqueeAnimationSpeed  = 25
 $ProgressBar.Visible                = $false
-$ProgressBar.ForeColor              = $CtpMauve
+$ProgressBar.ForeColor              = $ClrMauve
 
 # -------------------------------------------------------------------------
 # Log header row  (label left, Clear Log button right - proximity to log)
@@ -371,22 +380,22 @@ $ProgressBar.ForeColor              = $CtpMauve
 $PanelLogHeader           = [System.Windows.Forms.Panel]::new()
 $PanelLogHeader.Dock      = "Top"
 $PanelLogHeader.Height    = 28
-$PanelLogHeader.BackColor = $CtpSurface0
+$PanelLogHeader.BackColor = $ClrSurface0
 
 $LblLogHeader             = [System.Windows.Forms.Label]::new()
 $LblLogHeader.Text        = "Output"
 $LblLogHeader.Font        = $FontSmall
-$LblLogHeader.ForeColor   = $CtpSubtext0
+$LblLogHeader.ForeColor   = $ClrSubtext0
 $LblLogHeader.AutoSize    = $true
 $LblLogHeader.Location    = [System.Drawing.Point]::new(12, 7)
 
 $BtnClear                 = [System.Windows.Forms.Button]::new()
 $BtnClear.Text            = "Clear Log"
 $BtnClear.Font            = $FontSmall
-$BtnClear.BackColor       = $CtpSurface0
-$BtnClear.ForeColor       = $CtpText
+$BtnClear.BackColor       = $ClrSurface0
+$BtnClear.ForeColor       = $ClrText
 $BtnClear.FlatStyle       = "Flat"
-$BtnClear.FlatAppearance.BorderColor = $CtpSubtext0
+$BtnClear.FlatAppearance.BorderColor = $ClrSubtext0
 $BtnClear.FlatAppearance.BorderSize  = 1
 $BtnClear.Height          = 22
 $BtnClear.Width           = 80
@@ -405,15 +414,15 @@ $PanelLogHeader.Controls.AddRange(@($LblLogHeader, $BtnClear))
 $Sep           = [System.Windows.Forms.Panel]::new()
 $Sep.Dock      = "Top"
 $Sep.Height    = 1
-$Sep.BackColor = $CtpOverlay0
+$Sep.BackColor = $ClrOverlay0
 
 # -------------------------------------------------------------------------
 # Log output
 # -------------------------------------------------------------------------
 $TxtLog             = [System.Windows.Forms.RichTextBox]::new()
 $TxtLog.Dock        = "Fill"
-$TxtLog.BackColor   = $CtpMantle
-$TxtLog.ForeColor   = $CtpText
+$TxtLog.BackColor   = $ClrMantle
+$TxtLog.ForeColor   = $ClrText
 $TxtLog.Font        = $FontMonoS
 $TxtLog.ReadOnly    = $true
 $TxtLog.BorderStyle = "None"
@@ -430,21 +439,16 @@ $DropAction = {
     if (-not $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { return }
 
     $dropped = $e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
-    $valid   = @(
-        $dropped | Where-Object {
-            (Test-Path $_ -PathType Container) -or
-            ((Test-Path $_ -PathType Leaf) -and ($SupportedExts -contains [System.IO.Path]::GetExtension($_).ToLower()))
-        }
-    )
+    $valid   = @($dropped | Where-Object { Test-SupportedSource $_ })
     $skipped = $dropped.Count - $valid.Count
 
     if ($valid.Count -gt 0) {
-        Update-Selection $valid
+        Sync-Selection $valid
         if ($skipped -gt 0) {
             $StatusLabel.Text += "  ($skipped unsupported item(s) ignored)"
         }
     } else {
-        $StatusLabel.ForeColor = $CtpYellow
+        $StatusLabel.ForeColor = $ClrYellow
         $StatusLabel.Text      = "No supported archives found in the dropped items."
     }
 }
@@ -471,21 +475,21 @@ function Add-LogLine([string]$raw) {
     $line = $AnsiRx.Replace($raw, "").TrimEnd()
     if (-not $line) { return }
 
-    $color = $CtpText
-    if     ($line -match "OK\s+SUCCESS")                     { $color = $CtpGreen  }
-    elseif ($line -match "XX\s+FAILED")                      { $color = $CtpRed    }
-    elseif ($line -match ">>\s+EXTRACTING")                  { $color = $CtpPeach }
-    elseif ($line -match "\*\*\s+OPTIMIZING")                { $color = $CtpSky   }
-    elseif ($line -match "##\s+REPACKING")                   { $color = $CtpLavender }
-    elseif ($line -match "::\s+SANITIZING")                  { $color = $CtpSubtext0   }
-    elseif ($line -match "^=+$")                             { $color = $CtpMauve   }
-    elseif ($line -match "Space Reclaimed|Total Reduction")  { $color = $CtpGreen  }
-    elseif ($line -match "~~\s+Moving")                      { $color = $CtpYellow }
-    elseif ($line -match "BATCH SUMMARY|RUN INITIALIZED")    { $color = $CtpSky   }
-    elseif ($line -match "Failed\s*:\s*0")                   { $color = $CtpSubtext0   }
-    elseif ($line -match "Failed\s*:\s*[1-9]|XX\s|error")   { $color = $CtpRed    }
-    elseif ($line -match "~~\s+INFO")                        { $color = $CtpTeal   }
-    elseif ($line -match "!!")                               { $color = $CtpYellow }
+    $color = $ClrText
+    if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen  }
+    elseif ($line -match "XX\s+FAILED")                      { $color = $ClrRed    }
+    elseif ($line -match ">>\s+EXTRACTING")                  { $color = $ClrPeach }
+    elseif ($line -match "\*\*\s+OPTIMIZING")                { $color = $ClrSky   }
+    elseif ($line -match "##\s+REPACKING")                   { $color = $ClrLavender }
+    elseif ($line -match "::\s+SANITIZING")                  { $color = $ClrSubtext0   }
+    elseif ($line -match "^=+$")                             { $color = $ClrMauve   }
+    elseif ($line -match "Space Reclaimed|Total Reduction")  { $color = $ClrGreen  }
+    elseif ($line -match "~~\s+Moving")                      { $color = $ClrYellow }
+    elseif ($line -match "BATCH SUMMARY|RUN INITIALIZED")    { $color = $ClrSky   }
+    elseif ($line -match "Failed\s*:\s*0")                   { $color = $ClrSubtext0   }
+    elseif ($line -match "Failed\s*:\s*[1-9]|XX\s|error")   { $color = $ClrRed    }
+    elseif ($line -match "~~\s+INFO")                        { $color = $ClrTeal   }
+    elseif ($line -match "!!")                               { $color = $ClrYellow }
 
     $TxtLog.SelectionStart  = $TxtLog.TextLength
     $TxtLog.SelectionLength = 0
@@ -496,16 +500,86 @@ function Add-LogLine([string]$raw) {
 
 # -------------------------------------------------------------------------
 # Run logic
+# The CLI runs as a child pwsh process. Its output is read with non-blocking
+# ReadLineAsync tasks that a WinForms timer drains on the UI thread, so the
+# window never freezes and no cross-thread event handlers are needed.
 # -------------------------------------------------------------------------
-$script:RunJob          = $null
-$script:StartTime       = $null
-$script:TempSourceFile  = $null
+$script:Proc           = $null
+$script:Pumps          = @()
+$script:PollTimer      = $null
+$script:StartTime      = $null
+$script:TempSourceFile = $null
+
+function Open-OutputPump([System.IO.StreamReader]$reader) {
+    # Hashtables are reference types, so the timer handler can mutate .Task in place.
+    return @{ Reader = $reader; Task = $reader.ReadLineAsync() }
+}
+
+function Receive-ProcessOutput {
+    # Moves every line that has already arrived into the log; never blocks.
+    foreach ($pump in $script:Pumps) {
+        while ($null -ne $pump.Task -and $pump.Task.IsCompleted) {
+            $line = $pump.Task.GetAwaiter().GetResult()
+            if ($null -eq $line) { $pump.Task = $null; break }   # end of stream
+            Add-LogLine $line
+            $pump.Task = $pump.Reader.ReadLineAsync()
+        }
+    }
+}
+
+function Clear-TempSourceFile {
+    if ($script:TempSourceFile -and (Test-Path -LiteralPath $script:TempSourceFile)) {
+        Remove-Item -LiteralPath $script:TempSourceFile -Force -ErrorAction SilentlyContinue
+    }
+    $script:TempSourceFile = $null
+}
+
+function Close-PollTimer {
+    if ($null -ne $script:PollTimer) {
+        $script:PollTimer.Stop()
+        $script:PollTimer.Dispose()
+        $script:PollTimer = $null
+    }
+}
+
+function Complete-Run {
+    Close-PollTimer
+    $exitCode = $script:Proc.ExitCode
+    $script:Proc.Dispose()
+    $script:Proc  = $null
+    $script:Pumps = @()
+    Clear-TempSourceFile
+
+    $ProgressBar.Visible = $false
+    $BtnRun.Enabled      = $true
+    $BtnRun.Text         = "Optimize Comics"
+
+    if ($null -ne $script:StartTime) {
+        $total = [datetime]::Now - $script:StartTime
+        $StatusTime.Text = "Finished in $([math]::Floor($total.TotalMinutes))m$($total.Seconds.ToString('00'))s"
+    }
+
+    if ($exitCode -eq 0) {
+        $StatusLabel.ForeColor = $ClrGreen
+        $StatusLabel.Text      = "Done."
+    } else {
+        $StatusLabel.ForeColor = $ClrRed
+        $StatusLabel.Text      = "Finished with errors (exit code $exitCode). See the log above."
+    }
+}
 
 $BtnRun.Add_Click({
     # $script:SelectedItems is the authoritative list - BtnRun is disabled when it is empty
     if ($script:SelectedItems.Count -eq 0) {
-        $StatusLabel.ForeColor = $CtpYellow
+        $StatusLabel.ForeColor = $ClrYellow
         $StatusLabel.Text      = "Select a source folder or archives first."
+        return
+    }
+
+    $pwshExe = Find-PowerShell7
+    if (-not $pwshExe) {
+        $StatusLabel.ForeColor = $ClrRed
+        $StatusLabel.Text      = "PowerShell 7 not found. Run Install.bat."
         return
     }
 
@@ -514,95 +588,70 @@ $BtnRun.Add_Click({
     # avoids brittle command-line parsing of array values in -File mode.
     $script:TempSourceFile = Join-Path ([System.IO.Path]::GetTempPath()) "ComicDiet_Sources_$([guid]::NewGuid()).txt"
     try {
-        $script:SelectedItems | Set-Content -Path $script:TempSourceFile -Encoding utf8 -ErrorAction Stop
+        $script:SelectedItems | Set-Content -LiteralPath $script:TempSourceFile -Encoding utf8
     } catch {
-        $StatusLabel.ForeColor = $CtpRed
+        $StatusLabel.ForeColor = $ClrRed
         $StatusLabel.Text      = "Could not write temp source list: $_"
         return
     }
 
-    $argList = [System.Collections.Generic.List[string]]::new()
-    $argList.AddRange([string[]]@(
-        "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", $MainScript,
-        "-SourceListFile", $script:TempSourceFile
-    ))
-    if ($ChkKeepOriginals.Checked) { $argList.Add("-KeepOriginals") }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($pwshExe)
+    foreach ($arg in "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $CliScript,
+                     "-SourceListFile", $script:TempSourceFile) {
+        $psi.ArgumentList.Add($arg)
+    }
+    if ($ChkKeepOriginals.Checked) { $psi.ArgumentList.Add("-KeepOriginals") }
+    $psi.UseShellExecute         = $false
+    $psi.CreateNoWindow          = $true
+    $psi.RedirectStandardOutput  = $true
+    $psi.RedirectStandardError   = $true
+    $psi.StandardOutputEncoding  = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding   = [System.Text.Encoding]::UTF8
 
     $BtnRun.Enabled        = $false
     $BtnRun.Text           = "Optimizing..."
     $BtnClear.Enabled      = $true
     $ProgressBar.Visible   = $true
-    $StatusLabel.ForeColor = $CtpSky
+    $StatusLabel.ForeColor = $ClrSky
     $StatusLabel.Text      = "Optimizing..."
     $StatusTime.Text       = ""
-    $script:StartTime      = [datetime]::Now
     $TxtLog.Clear()
 
     $summary = if ($script:SelectedItems.Count -eq 1) { $script:SelectedItems[0] } else { "$($script:SelectedItems.Count) items" }
     Add-LogLine ">> Starting optimization for: $summary"
     Add-LogLine ""
 
-    $script:RunJob = Start-Job -ScriptBlock {
-        param($pwshPath, $argList)
-        & $pwshPath @argList 2>&1
-    } -ArgumentList (Get-Command pwsh).Source, $argList
+    try {
+        $script:StartTime = [datetime]::Now
+        $script:Proc      = [System.Diagnostics.Process]::Start($psi)
+        $script:Pumps     = @(
+            (Open-OutputPump $script:Proc.StandardOutput),
+            (Open-OutputPump $script:Proc.StandardError)
+        )
+    } catch {
+        Clear-TempSourceFile
+        $ProgressBar.Visible   = $false
+        $BtnRun.Enabled        = $true
+        $BtnRun.Text           = "Optimize Comics"
+        $StatusLabel.ForeColor = $ClrRed
+        $StatusLabel.Text      = "Could not start the optimizer: $_"
+        return
+    }
 
     $script:PollTimer          = [System.Windows.Forms.Timer]::new()
     $script:PollTimer.Interval = 250
-
     $script:PollTimer.Add_Tick({
-        if ($null -eq $script:RunJob) {
-            $script:PollTimer.Stop()
-            $script:PollTimer.Dispose()
-            $script:PollTimer = $null
-            return
-        }
+        if ($null -eq $script:Proc) { Close-PollTimer; return }
 
-        if ($null -ne $script:StartTime) {
-            $e = [datetime]::Now - $script:StartTime
-            $StatusTime.Text = "Elapsed: $([math]::Floor($e.TotalMinutes))m$($e.Seconds.ToString('00'))s"
-        }
+        $elapsed = [datetime]::Now - $script:StartTime
+        $StatusTime.Text = "Elapsed: $([math]::Floor($elapsed.TotalMinutes))m$($elapsed.Seconds.ToString('00'))s"
 
-        $lines = Receive-Job -Job $script:RunJob 2>&1
-        foreach ($line in $lines) { Add-LogLine "$line" }
+        Receive-ProcessOutput
 
-        if ($script:RunJob.State -in @("Completed", "Failed", "Stopped")) {
-            $script:PollTimer.Stop()
-            $script:PollTimer.Dispose()
-            $script:PollTimer = $null
-
-            $jobState  = $script:RunJob.State
-            $remaining = Receive-Job -Job $script:RunJob 2>&1
-            foreach ($line in $remaining) { Add-LogLine "$line" }
-            Remove-Job -Job $script:RunJob -Force
-            $script:RunJob = $null
-
-            # Clean up temp source list file
-            if ($script:TempSourceFile -and (Test-Path $script:TempSourceFile)) {
-                Remove-Item $script:TempSourceFile -Force -ErrorAction SilentlyContinue
-                $script:TempSourceFile = $null
-            }
-
-            $ProgressBar.Visible = $false
-            $BtnRun.Enabled      = $true
-            $BtnRun.Text         = "Optimize Comics"
-
-            if ($null -ne $script:StartTime) {
-                $total = [datetime]::Now - $script:StartTime
-                $StatusTime.Text = "Finished in $([math]::Floor($total.TotalMinutes))m$($total.Seconds.ToString('00'))s"
-            }
-
-            if ($jobState -eq "Completed") {
-                $StatusLabel.ForeColor = $CtpGreen
-                $StatusLabel.Text      = "Done."
-            } else {
-                $StatusLabel.ForeColor = $CtpRed
-                $StatusLabel.Text      = "Ended with errors."
-            }
-        }
+        # Finished only when the process has exited AND both output streams are drained.
+        $drained = -not ($script:Pumps | Where-Object { $null -ne $_.Task })
+        if ($script:Proc.HasExited -and $drained) { Complete-Run }
     })
-
     $script:PollTimer.Start()
 })
 
@@ -624,25 +673,25 @@ $Form.Controls.Add($StatusStrip)
 # -------------------------------------------------------------------------
 $Form.Add_Shown({
     $missing = @()
-    if (-not (Test-Path "C:\Program Files\7-Zip\7z.exe"))       { $missing += "7-Zip"       }
-    if (-not (Test-Path (Join-Path $ScriptDir "cjpegli.exe")))  { $missing += "cjpegli.exe" }
+    if (-not (Find-SevenZip))                                                          { $missing += "7-Zip"       }
+    if (-not (Test-Path -LiteralPath (Join-Path $ScriptDir "cjpegli.exe") -PathType Leaf)) { $missing += "cjpegli.exe" }
 
     if ($missing.Count -gt 0) {
         Add-LogLine "!! Missing dependencies: $($missing -join ', ')"
         Add-LogLine "   Run Install.bat to set up ComicDiet before using the GUI."
         Add-LogLine ""
-        $StatusLabel.ForeColor = $CtpYellow
+        $StatusLabel.ForeColor = $ClrYellow
         $StatusLabel.Text      = "Run Install.bat first"
     } else {
         Add-LogLine ">> Ready. Drag a folder anywhere onto this window, or use Browse."
         Add-LogLine ""
-        $StatusLabel.ForeColor = $CtpSubtext0
+        $StatusLabel.ForeColor = $ClrSubtext0
         $StatusLabel.Text      = "Ready"
     }
 
     # Pre-populate from -Source parameter (e.g. launched via Explorer context menu)
-    if ($Source -and (Test-Path $Source)) {
-        Update-Selection @($Source)
+    if ($Source -and (Test-Path -LiteralPath $Source)) {
+        Sync-Selection @($Source)
         Add-LogLine ">> Source pre-loaded: $Source"
         Add-LogLine ""
     }
@@ -653,7 +702,7 @@ $Form.Add_Shown({
 # -------------------------------------------------------------------------
 $Form.Add_FormClosing({
     param($s, $e)
-    if ($null -ne $script:RunJob -and $script:RunJob.State -eq "Running") {
+    if ($null -ne $script:Proc -and -not $script:Proc.HasExited) {
         $r = [System.Windows.Forms.MessageBox]::Show(
             "Optimization is still running. Close anyway?",
             "ComicDiet",
@@ -662,11 +711,13 @@ $Form.Add_FormClosing({
         )
         if ($r -eq "No") {
             $e.Cancel = $true
-        } else {
-            Stop-Job  -Job $script:RunJob -ErrorAction SilentlyContinue
-            Remove-Job -Job $script:RunJob -ErrorAction SilentlyContinue
+            return
         }
+        # Kill the whole tree so no cjpegli/7z workers keep running after the window is gone.
+        try { $script:Proc.Kill($true) } catch { Write-Verbose "Kill failed: $_" }
     }
+    Close-PollTimer
+    Clear-TempSourceFile
 })
 
 [System.Windows.Forms.Application]::Run($Form)
