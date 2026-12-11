@@ -167,20 +167,6 @@ function Test-RecycleBinSupported {
     }
 }
 
-function Test-ExitCode {
-    <#
-    .SYNOPSIS
-        Throws when a native command's exit code is non-zero.
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [string]$What
-    )
-
-    if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)." }
-}
-
 function Format-ByteSize {
     <#
     .SYNOPSIS

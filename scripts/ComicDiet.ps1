@@ -175,33 +175,9 @@ $Form.FormBorderStyle = "Sizable"
 $Form.KeyPreview      = $true
 $Form.AllowDrop       = $true   # whole window is a drop target
 
-# -- Window icon ------------------------------------------------------------
-# Checks for ComicDiet.ico next to this script (user-supplied custom icon).
-# Falls back to extracting an icon from imageres.dll (ships on every Windows).
-# Fails silently so a missing icon never crashes the GUI.
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class NativeIcon {
-    [DllImport("shell32.dll", CharSet=CharSet.Auto)]
-    public static extern uint ExtractIconEx(string szFileName, int nIconIndex,
-        IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
-}
-'@ -ErrorAction SilentlyContinue
-
+# -- Window icon (ships in the repo; a missing or bad file just leaves the default) --
 try {
-    $customIco = Join-Path $PSScriptRoot "ComicDiet.ico"
-    if (Test-Path -LiteralPath $customIco) {
-        $Form.Icon = [System.Drawing.Icon]::new($customIco)
-    } else {
-        $imgRes = Join-Path $env:SystemRoot "System32\imageres.dll"
-        $large  = [IntPtr[]]::new(1)
-        $small  = [IntPtr[]]::new(1)
-        $count  = [NativeIcon]::ExtractIconEx($imgRes, 13, $large, $small, 1)
-        if ($count -gt 0 -and $large[0] -ne [IntPtr]::Zero) {
-            $Form.Icon = [System.Drawing.Icon]::FromHandle($large[0])
-        }
-    }
+    $Form.Icon = [System.Drawing.Icon]::new((Join-Path $PSScriptRoot "ComicDiet.ico"))
 } catch { Write-Verbose "Window icon unavailable: $_" }
 
 # -------------------------------------------------------------------------

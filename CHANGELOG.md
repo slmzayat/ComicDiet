@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Setup fails closed: `cjpegli.exe` is installed only if GitHub's digest or the pinned list vouches for it, and it warns when an existing exe is not pinned.
 - Setup no longer changes your PowerShell execution policy (it could loosen `AllSigned`/`Restricted`, and the launchers bypass it per process anyway).
 - 7-Zip is run with a proper argument list, and repacked archives store non-ASCII names as UTF-8.
+- The icon is rebuilt with proper 16-256 px sizes (same artwork; 1 MB to 36 KB), and unused code (a native icon fallback, `Test-ExitCode`) is removed.
 
 ### Fixed
 - A genuine page named `*_opt.jpg` could be deleted from an archive, and `x.jpg` + `x.png` in one archive could race on a shared temp file. Temp files now have a unique, tool-specific name.

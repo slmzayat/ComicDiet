@@ -10,15 +10,9 @@ scripts/Temp/
 # Logs
 *.log
 
-# OS metadata
-.DS_Store
+# Windows folder metadata
 Thumbs.db
 desktop.ini
-$RECYCLE.BIN/
 
-# Editor / IDE
-.vscode/
-.idea/
-*.swp
-*.suo
-*.user
+# Claude Code local settings
+.claude/
