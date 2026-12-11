@@ -1,58 +1,59 @@
 # ComicDiet
 
-Batch-shrinks comic archives (`.cbr` `.cbz` `.cb7` `.cbt`) by re-encoding their images with [Google Jpegli](https://github.com/libjxl/libjxl). Output is always `.cbz`. Windows 10/11 only.
+Shrinks comic archives (`.cbr` `.cbz` `.cb7` `.cbt`) by re-encoding their images with [Google Jpegli](https://github.com/libjxl/libjxl). Same look, smaller files. Output is always `.cbz`.
+
+![ComicDiet window](docs/screenshot.png)
+
+> [!NOTE]
+> Windows 10/11 only.
 
 ## Install
 
-```
+```powershell
 git clone https://github.com/slmzayat/ComicDiet.git
 ```
 
-Double-click **`Install.bat`** in the cloned folder. Setup is safe to re-run and:
-
-- installs PowerShell 7 and 7-Zip via winget if missing,
-- downloads `cjpegli.exe` and verifies it against GitHub's published SHA-256 digest (libjxl dropped it from Windows builds after v0.11.x, so setup picks the newest release that still has it),
-- optionally adds a folder right-click entry and a Desktop shortcut.
+Run **`Install.bat`**. It installs PowerShell 7 and 7-Zip if missing, downloads a SHA-256-verified `cjpegli.exe`, and can add a right-click entry and a Desktop shortcut. Safe to re-run.
 
 ## Use
 
-Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside each source folder, mirroring its subfolders. **Cancel** stops cleanly and keeps every original. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. Originals are always kept where a recycle would really be a permanent delete: network shares, removable drives, and drives whose Recycle Bin is turned off or too small for the file. Existing `Optimized Comics` folders are never processed again.
+Run **`ComicDiet.bat`**, drop in a folder or archives, and click **Optimize Comics**.
 
-## What it does to images
+- Results go to an `Optimized Comics` folder next to the source, mirroring subfolders.
+- Each output is verified before its original is moved to the Recycle Bin. Tick **Keep originals** to skip that.
+- Originals are always kept on network shares, removable drives, or where recycling would be a permanent delete.
+- **Cancel** stops cleanly without touching originals.
 
-- JPEG and opaque PNG are re-encoded with `-d 1.0` (Butteraugli distance 1.0, below what the eye can detect at normal viewing) and `--chroma_subsampling=444` (no color-resolution loss). A result is kept only if it is smaller than the original; PNGs become JPEGs.
-- PNGs with transparency and WebP images are left untouched.
-- Junk files (`Thumbs.db`, `.DS_Store`, `__MACOSX`, ...) are removed and common release-group tags like `(Digital)` or `[Empire]` are stripped from filenames.
+## What happens to images
 
-## Lifetime savings
+- JPEG and opaque PNG are re-encoded at Butteraugli distance 1.0 with full 4:4:4 color, and kept only if smaller. PNGs become JPEGs.
+- Transparent PNG and WebP are left alone.
+- Junk files (`Thumbs.db`, `__MACOSX`, ...) and release tags like `(Digital)` are removed.
 
-Every converted archive is added to a history file at `%LOCALAPPDATA%\ComicDiet\history.jsonl` as soon as it finishes, so interrupted runs still count. The GUI shows the running total in the status bar (hover for details) and the CLI prints it in its summary. The file lives outside the repo, so updates and re-clones keep it. The uninstaller keeps it unless you tell it to delete it.
+Lifetime savings are tracked in `%LOCALAPPDATA%\ComicDiet\history.jsonl` and shown in the status bar.
 
 ## CLI
 
-```
+```powershell
 pwsh -File scripts\ComicDiet-CLI.ps1 -Source "C:\Comics\Unread"
 ```
 
 | Flag | Description |
 |---|---|
-| `-Source` | Folder(s) and/or archive file(s). Required. |
-| `-SourceListFile` | Text file with one path per line, instead of `-Source`. |
-| `-DryRun` | Show the output filenames without processing anything. |
-| `-KeepOriginals` | Do not recycle the originals. |
-| `-PathTo7z` | Path to `7z.exe`. Default: auto-detected. |
-| `-PathToCjpegli` | Path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
-| `-TempRoot` | Working folder (needs about 2x the largest archive free). Default: `scripts\Temp`. |
-| `-CancelFile` | Path of a file whose appearance stops the run cleanly (used by the GUI's **Cancel**). |
-| `-Compact` | Quiet output: no banners, and a summary that only lists failures and what happened to the originals. |
-| `-EmitSummary` | End with one machine-readable `@@SUMMARY@@ {json}` line. |
+| `-Source` | Folder(s) and/or archive(s). Required unless `-SourceListFile` is used. |
+| `-SourceListFile` | Text file with one path per line. |
+| `-DryRun` | Show output filenames without processing. |
+| `-KeepOriginals` | Don't recycle originals. |
+| `-Compact` | Quiet output. |
+| `-EmitSummary` | End with a machine-readable `@@SUMMARY@@ {json}` line. |
+| `-PathTo7z`, `-PathToCjpegli`, `-TempRoot`, `-CancelFile` | Overrides for tool paths, working folder and cancel signal. |
 
-Exit code is `0` if every archive succeeded, `1` if any failed and `2` if cancelled. Failures are logged to `ComicDiet_Errors.log` in the output folder.
+Exit codes: `0` success, `1` some failed (see `ComicDiet_Errors.log`), `2` cancelled.
 
 ## Uninstall
 
-Run `scripts\Uninstall.bat` (or the `Uninstall.lnk` setup creates).
+Run `scripts\Uninstall.bat`. Your savings history is kept unless you choose to delete it.
 
 ---
 
-MIT license. Third-party credits: [docs/CREDITS.md](docs/CREDITS.md).
+MIT license · [Credits](docs/CREDITS.md) · [Changelog](CHANGELOG.md)
