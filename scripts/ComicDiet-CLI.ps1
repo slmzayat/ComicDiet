@@ -9,8 +9,11 @@
     kept as-is. Output is always .cbz, written to an "Optimized Comics" folder.
 
     Run it directly for scripting, or let ComicDiet.ps1 (the GUI) launch it.
+    Output mirrors the source layout: archives found in subfolders of a folder
+    source land in the matching subfolder of that folder's "Optimized Comics".
+
     Exit code: 0 when every archive succeeded (or nothing needed doing), 1 when
-    at least one archive failed.
+    at least one archive failed, 2 when cancelled.
 .PARAMETER Source
     One or more folders and/or archive files (.cbr .cbz .cb7 .cbt).
 .PARAMETER SourceListFile
@@ -24,6 +27,17 @@
     Show what would be produced without touching any file.
 .PARAMETER KeepOriginals
     Do not move the source archives to the Recycle Bin after conversion.
+.PARAMETER TempRoot
+    Folder for the per-archive working directories. Default: Temp next to this script.
+    Needs roughly twice the size of the largest archive free.
+.PARAMETER CancelFile
+    Path of a file whose existence asks the run to stop cleanly (the GUI's Cancel button).
+    A cancelled run exits with code 2 and keeps every original.
+.PARAMETER EmitSummary
+    Print one machine-readable "@@SUMMARY@@ {json}" line at the end (used by the GUI).
+.PARAMETER Compact
+    Quiet output for embedding in a UI: no logo or banners, a one-line header, and a
+    summary that only lists failures and what happened to the originals.
 .EXAMPLE
     PS> .\ComicDiet-CLI.ps1 -Source 'C:\Comics\Unread' -DryRun
 #>
@@ -44,7 +58,14 @@ param(
     [string]$PathToCjpegli = (Join-Path $PSScriptRoot 'cjpegli.exe'),
 
     [switch]$DryRun,
-    [switch]$KeepOriginals
+    [switch]$KeepOriginals,
+
+    [ValidateNotNullOrEmpty()]
+    [string]$TempRoot = (Join-Path $PSScriptRoot 'Temp'),
+
+    [string]$CancelFile,
+    [switch]$EmitSummary,
+    [switch]$Compact
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,7 +75,7 @@ Set-StrictMode -Version Latest
 
 if ($PSCmdlet.ParameterSetName -eq 'ListFile') {
     $Source = @(Get-Content -LiteralPath $SourceListFile -Encoding utf8 |
-        ForEach-Object { $_.Trim() } |
+        ForEach-Object { $_.Trim().Trim('"') } |
         Where-Object { $_ })
     if ($Source.Count -eq 0) { throw "Source list file is empty: $SourceListFile" }
 }
@@ -107,27 +128,39 @@ if (-not $DryRun) {
 # first valid input so results land somewhere predictable.
 $Archives  = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 $Seen      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$OutputDir = $null
+# Each archive gets its own output folder: the source layout is mirrored under the
+# source folder's "Optimized Comics", so same-named issues in different series never collide.
+$OutputDirFor = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$OutputRoots  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$OutputDir    = $null    # first output root: shown in the header and holds the error log
 
 foreach ($entry in $Source) {
     if (Test-Path -LiteralPath $entry -PathType Container) {
         $root        = (Resolve-Path -LiteralPath $entry).ProviderPath
         $entryOutput = Join-Path $root $OutputFolderName
         if (-not $OutputDir) { $OutputDir = $entryOutput }
+        [void]$OutputRoots.Add($entryOutput)
         $skipPrefix  = $entryOutput + [System.IO.Path]::DirectorySeparatorChar
 
         foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File) {
             if ($SupportedExtension.Contains($file.Extension) -and
                 -not $file.FullName.StartsWith($skipPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
                 $Seen.Add($file.FullName)) {
+                $relative = [System.IO.Path]::GetRelativePath($root, $file.DirectoryName)
+                $OutputDirFor[$file.FullName] = if ($relative -eq '.') { $entryOutput } else { Join-Path $entryOutput $relative }
                 $Archives.Add($file)
             }
         }
     } elseif (Test-Path -LiteralPath $entry -PathType Leaf) {
         $file = Get-Item -LiteralPath $entry
         if ($SupportedExtension.Contains($file.Extension)) {
-            if ($Seen.Add($file.FullName)) { $Archives.Add($file) }
-            if (-not $OutputDir) { $OutputDir = Join-Path $file.DirectoryName $OutputFolderName }
+            $fileOutput = Join-Path $file.DirectoryName $OutputFolderName
+            if ($Seen.Add($file.FullName)) {
+                $OutputDirFor[$file.FullName] = $fileOutput
+                $Archives.Add($file)
+            }
+            [void]$OutputRoots.Add($fileOutput)
+            if (-not $OutputDir) { $OutputDir = $fileOutput }
         } else {
             Write-Host "${CtpYellow}[!] Skipping unsupported file: $entry${Reset}"
         }
@@ -146,7 +179,7 @@ if ($TotalFiles -eq 0) {
 
 # --- Filename cleanup ---------------------------------------------------------
 # Strips release-group tags in (), [], {} or <> and collapses whitespace.
-$RegexGroups = 'Empire Syndicate|Son of Ultron-Empire|Digital HC|Deathglobe-GetComics|The Last Kryptonian-DCP|Pyrate-DCP|Marika-Empire|Zone-Empire|digital-Empire|Megan-Empire|Onyx-Empire|Empire|Minutemen Syndicate|Minutemen-Zone|Minutemen-PhD|Minutemen-DarthScanner|Minutemen-TheKid|Minutemen|Novus-Z|Novus-G|Novus|GetComics|GodMagnus|DCP|Kileko|Thorn|Phaze|BiteMe|Fawkes|Oroboros|TLK|Walkabout-DCP|Mephisto|digital|webrip|c2c|fixed|scan|HR'
+$RegexGroups = '[\w ]+-Empire|Fan Made|Empire Syndicate|Son of Ultron-Empire|Digital HC|Deathglobe-GetComics|The Last Kryptonian-DCP|Pyrate-DCP|Marika-Empire|Zone-Empire|digital-Empire|Megan-Empire|Onyx-Empire|Empire|Minutemen Syndicate|Minutemen-Zone|Minutemen-PhD|Minutemen-DarthScanner|Minutemen-TheKid|Minutemen|Novus-Z|Novus-G|Novus|GetComics|GodMagnus|DCP|Kileko|Thorn|Phaze|BiteMe|Fawkes|Oroboros|TLK|Walkabout-DCP|Mephisto|digital|webrip|c2c|fixed|scan|HR'
 $GroupTagRegex = [regex]::new("\s*[\(\[\{\<]($RegexGroups)[\)\]\}\>]\s*",
     [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 
@@ -179,7 +212,7 @@ if ($DryRun) {
     Write-Host ''
     foreach ($archive in $Archives) {
         Write-Host "${CtpText}IN : $($archive.FullName)${Reset}"
-        Write-Host "${CtpSky}OUT: $(Join-Path $OutputDir "$(Get-CleanName $archive.BaseName).cbz")${Reset}`n"
+        Write-Host "${CtpSky}OUT: $(Join-Path $OutputDirFor[$archive.FullName] "$(Get-CleanName $archive.BaseName).cbz")${Reset}`n"
     }
     exit 0
 }
@@ -187,19 +220,92 @@ if ($DryRun) {
 # --- Environment setup ----------------------------------------------------------
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $ErrorLogPath = Join-Path $OutputDir 'ComicDiet_Errors.log'
-$BaseTemp     = Join-Path $PSScriptRoot 'Temp'
+$BaseTemp     = $TempRoot
 
 # A killed run (window closed, Ctrl+C) never reaches its cleanup. Sweep what it left
 # behind; the 24h cutoff keeps a run that is still going in another window safe.
+# Only GUID-named folders are touched, so a shared -TempRoot is never swept blindly.
 $StaleCutoff = [datetime]::Now.AddHours(-24)
 if (Test-Path -LiteralPath $BaseTemp -PathType Container) {
     Get-ChildItem -LiteralPath $BaseTemp -Directory -Force |
-        Where-Object { $_.LastWriteTime -lt $StaleCutoff } |
+        Where-Object { $_.Name -match '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -and $_.LastWriteTime -lt $StaleCutoff } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
-Get-ChildItem -LiteralPath $OutputDir -Filter '*.cbz.part' -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.LastWriteTime -lt $StaleCutoff } |
-    Remove-Item -Force -ErrorAction SilentlyContinue
+foreach ($outRoot in $OutputRoots) {
+    if (Test-Path -LiteralPath $outRoot -PathType Container) {
+        Get-ChildItem -LiteralPath $outRoot -Filter '*.cbz.part' -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt $StaleCutoff } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$Cancelled = $false
+
+function Test-Cancelled {
+    return [bool]($CancelFile -and (Test-Path -LiteralPath $CancelFile))
+}
+
+function Assert-NotCancelled {
+    if (Test-Cancelled) { throw [System.OperationCanceledException]::new() }
+}
+
+function Assert-FreeSpace {
+    <# Throws when the temp or output drive clearly cannot hold this archive. An estimate, not a guarantee. #>
+    param([long]$ArchiveBytes, [string]$OutDir)
+
+    $margin   = 100MB
+    $needTemp = 2 * $ArchiveBytes + $margin      # extracted pages (about the archive size) plus headroom
+    $needOut  = $ArchiveBytes + $margin          # the new .cbz
+    $tempRoot = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($BaseTemp))
+    $outRoot  = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($OutDir))
+
+    $checks = if ($tempRoot -eq $outRoot) {
+        @(@{ Path = $BaseTemp; Need = $needTemp + $needOut; Label = 'working/output drive' })
+    } else {
+        @(@{ Path = $BaseTemp; Need = $needTemp; Label = 'temp drive' },
+          @{ Path = $OutDir;   Need = $needOut;  Label = 'output drive' })
+    }
+    foreach ($c in $checks) {
+        $free = Get-FreeSpace -Path $c.Path
+        if ($null -ne $free -and $free -lt $c.Need) {
+            throw "Not enough free space on the $($c.Label) (need about $(Format-ByteSize $c.Need), free $(Format-ByteSize $free))."
+        }
+    }
+}
+
+function Invoke-SevenZip {
+    <# Runs 7z with a real argument list (no hand-quoted string) and stops promptly on cancel. #>
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [string]$WorkingDirectory
+    )
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($PathTo7z)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $stdout = $p.StandardOutput.ReadToEndAsync()
+        $stderr = $p.StandardError.ReadToEndAsync()
+        while (-not $p.WaitForExit(500)) {
+            if (Test-Cancelled) {
+                try { $p.Kill($true) } catch { Write-Verbose "7z already exited: $_" }
+                throw [System.OperationCanceledException]::new()
+            }
+        }
+        $p.WaitForExit()
+        [void]$stdout.GetAwaiter().GetResult()
+        $detail = ($stderr.GetAwaiter().GetResult() -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+        return [pscustomobject]@{ ExitCode = $p.ExitCode; Detail = "$detail".Trim() }
+    } finally {
+        $p.Dispose()
+    }
+}
 
 $TotalOriginalBytes  = 0L
 $TotalOptimizedBytes = 0L
@@ -234,21 +340,29 @@ $Logo = @(
 )
 $LogoColors = @($CtpMauve, $CtpMauve, $CtpLavender, $CtpSky, $CtpSky)
 
-Write-Host ''
-Write-Host "${CtpMauve}$Border${Reset}"
-for ($i = 0; $i -lt $Logo.Count; $i++) {
-    Write-Host "$($LogoColors[$i])$($Logo[$i])${Reset}"
+if ($Compact) {
+    # The GUI already shows the source and options; one line is all the log needs.
+    $fileWord = if ($TotalFiles -eq 1) { 'file' } else { 'files' }
+    Write-Host "${CtpOverlay0}$TotalFiles $fileWord, $TotalInputMb MB, $ThrottleLimit threads${Reset}`n"
+} else {
+    Write-Host ''
+    Write-Host "${CtpMauve}$Border${Reset}"
+    for ($i = 0; $i -lt $Logo.Count; $i++) {
+        Write-Host "$($LogoColors[$i])$($Logo[$i])${Reset}"
+    }
+    $tagline = "Comic Archive Optimization Suite v$ComicDietVersion"
+    Write-Host "${CtpOverlay0}$(' ' * [math]::Max(0, [int](($Border.Length - $tagline.Length) / 2)))$tagline${Reset}"
+    Write-Host "${CtpMauve}$Border${Reset}"
+    $sourceDisplay = if ($Source.Count -eq 1) { $Source[0] } else { "$($Source.Count) sources" }
+    Write-Host "${CtpText} Source      : ${CtpOverlay0}$sourceDisplay${Reset}"
+    $outputDisplay = if ($OutputRoots.Count -gt 1) { "$OutputDir (+$($OutputRoots.Count - 1) more)" } else { $OutputDir }
+    Write-Host "${CtpText} Output      : ${CtpOverlay0}$outputDisplay${Reset}"
+    Write-Host "${CtpText} Archives    : $TotalFiles files ${CtpOverlay0}($TotalInputMb MB)${Reset}"
+    Write-Host "${CtpText} Concurrency : $ThrottleLimit threads${Reset}"
+    Write-Host "${CtpText} Originals   : ${CtpYellow}$OriginalsBehavior${Reset}"
+    Write-Host "${CtpMauve}$Border${Reset}"
+    Write-Host ''
 }
-Write-Host "${CtpOverlay0}       Comic Archive Optimization Suite       ${Reset}"
-Write-Host "${CtpMauve}$Border${Reset}"
-$sourceDisplay = if ($Source.Count -eq 1) { $Source[0] } else { "$($Source.Count) sources" }
-Write-Host "${CtpText} Source      : ${CtpOverlay0}$sourceDisplay${Reset}"
-Write-Host "${CtpText} Output      : ${CtpOverlay0}$OutputDir${Reset}"
-Write-Host "${CtpText} Archives    : $TotalFiles files ${CtpOverlay0}($TotalInputMb MB)${Reset}"
-Write-Host "${CtpText} Concurrency : $ThrottleLimit threads${Reset}"
-Write-Host "${CtpText} Originals   : ${CtpYellow}$OriginalsBehavior${Reset}"
-Write-Host "${CtpMauve}$Border${Reset}"
-Write-Host ''
 
 # Runs from the finally block so the summary appears on every exit path.
 function Write-ComicDietSummary {
@@ -277,6 +391,21 @@ function Write-ComicDietSummary {
     }
 
     $resultColor = if ($savedBytes -gt 0) { $CtpGreen } else { $CtpYellow }
+    if ($script:Compact) {
+        # The GUI status bar carries the totals; the log only needs what needs attention.
+        if ($script:TrashCount -gt 0) {
+            Write-Host "${CtpYellow}~~ $script:TrashCount original(s) moved to the Recycle Bin${Reset}"
+        }
+        if ($script:RecycleSkipped -gt 0) {
+            Write-Host "${CtpYellow}!! $script:RecycleSkipped original(s) kept (drive has no Recycle Bin)${Reset}"
+        }
+        if ($script:TrashFailures -gt 0) {
+            Write-Host "${CtpRed}XX $script:TrashFailures original(s) could not be recycled${Reset}"
+        }
+        if ($script:Cancelled) {
+            Write-Host "${CtpYellow}!! Cancelled before finishing${Reset}"
+        }
+    } else {
     Write-Host "`n${CtpMauve}$Border${Reset}"
     Write-Host "${CtpSky}             COMICDIET BATCH SUMMARY           ${Reset}"
     Write-Host "${CtpMauve}$Border${Reset}"
@@ -308,12 +437,32 @@ function Write-ComicDietSummary {
     if ($script:TrashFailures -gt 0) {
         Write-Host "${CtpRed} Recycle Failures : $script:TrashFailures${Reset}"
     }
+    if ($script:Cancelled) {
+        Write-Host "${CtpYellow} Run was cancelled before finishing.${Reset}"
+    }
     Write-Host "${CtpText} Total Runtime   : $runtime${Reset}"
     Write-Host "${CtpMauve}$Border${Reset}`n"
+    }
+
+    # One stable, machine-readable line so the GUI never has to scrape the text above.
+    if ($script:EmitSummary) {
+        $payload = [ordered]@{
+            succeeded      = $script:SuccessCount
+            failed         = $script:FailCount
+            cancelled      = [bool]$script:Cancelled
+            originalBytes  = $script:TotalOriginalBytes
+            optimizedBytes = $script:TotalOptimizedBytes
+            savedBytes     = $savedBytes
+            percent        = $pctSaved
+            outputDir      = $script:OutputDir
+        }
+        Write-Host ('@@SUMMARY@@ ' + ($payload | ConvertTo-Json -Compress))
+    }
 }
 
 try {
     foreach ($archive in $Archives) {
+        if (Test-Cancelled) { $Cancelled = $true; break }
         $archiveClock = [System.Diagnostics.Stopwatch]::StartNew()
         $Counter++
         $percentage = [math]::Round(($Counter / $TotalFiles) * 100)
@@ -329,15 +478,16 @@ try {
             Write-Progress -Activity $activity -Status "Processing: $($archive.Name)" -PercentComplete $percentage
         }
 
-        # Work in a portable folder next to the script (avoids AppData / AV heuristics).
+        # Work in a portable folder next to the script by default (avoids AppData / AV heuristics).
         $tempDir = Join-Path $BaseTemp ([guid]::NewGuid().ToString())
 
-        # Collision-safe output name
-        $cleanName    = Get-CleanName $archive.BaseName
-        $finalOutPath = Join-Path $OutputDir "$cleanName.cbz"
-        $collision    = 1
+        # Collision-safe output name, in this archive's own (mirrored) output folder
+        $archiveOutDir = $OutputDirFor[$archive.FullName]
+        $cleanName     = Get-CleanName $archive.BaseName
+        $finalOutPath  = Join-Path $archiveOutDir "$cleanName.cbz"
+        $collision     = 1
         while ((Test-Path -LiteralPath $finalOutPath) -or (Test-Path -LiteralPath "$finalOutPath.part")) {
-            $finalOutPath = Join-Path $OutputDir "${cleanName}_${collision}.cbz"
+            $finalOutPath = Join-Path $archiveOutDir "${cleanName}_${collision}.cbz"
             $collision++
         }
         $partPath = "$finalOutPath.part"
@@ -345,14 +495,18 @@ try {
         $imageErrors = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
         try {
+            Assert-FreeSpace -ArchiveBytes $archive.Length -OutDir $archiveOutDir
             New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-            $TotalOriginalBytes += $archive.Length
+            New-Item -ItemType Directory -Path $archiveOutDir -Force | Out-Null
 
             # Stage 1: extract
             Write-Host "${CtpPeach}[$percentage%] $IcoExtract  EXTRACTING:${Reset} $($archive.Name)"
-            $extract = Start-Process -FilePath $PathTo7z -Wait -NoNewWindow -PassThru `
-                -ArgumentList "x `"$($archive.FullName)`" -o`"$tempDir`" -p- -y -bso0 -bsp0"
-            if ($extract.ExitCode -ne 0) { throw 'Extraction failed or archive is password-protected.' }
+            $extract = Invoke-SevenZip -Arguments @('x', $archive.FullName, "-o$tempDir", '-p-', '-y', '-bso0', '-bsp0')
+            if ($extract.ExitCode -ne 0) {
+                $why = if ($extract.Detail) { " ($($extract.Detail))" } else { '' }
+                throw "Extraction failed or archive is password-protected.$why"
+            }
+            Assert-NotCancelled
 
             # Stage 2: sanitize
             Write-Host "${CtpOverlay0}[$percentage%] $IcoSanitize  SANITIZING: Purging system artifacts...${Reset}"
@@ -394,9 +548,11 @@ try {
                 $total    = $using:totalImages
                 $errors   = $using:imageErrors
                 $progress = $using:ShowProgress
+                $cancel   = $using:CancelFile
                 $process  = $null
 
                 try {
+                    if ($cancel -and [System.IO.File]::Exists($cancel)) { return }   # cancelled: skip the rest quickly
                     # Alpha guard: PNG colour types 4 and 6 carry transparency, which JPEG cannot hold.
                     if ($ext -eq '.png') {
                         $header = [byte[]]::new(26)
@@ -467,6 +623,7 @@ try {
             } -ThrottleLimit $ThrottleLimit
 
             if ($ShowProgress) { Write-Progress -Activity 'Image Optimization' -Completed -Id 2 }
+            Assert-NotCancelled
 
             # Flush per-image errors to the log (first 5 only, one batched write).
             if ($imageErrors.Count -gt 0) {
@@ -493,13 +650,16 @@ try {
             if ($expectedFiles -eq 0) { throw 'Archive contained no files.' }
 
             Write-Host "${CtpLavender}[$percentage%] $IcoRepack  REPACKING :${Reset} $($archive.Name)"
-            $pack = Start-Process -FilePath $PathTo7z -WorkingDirectory $tempDir -Wait -NoNewWindow -PassThru `
-                -ArgumentList "a -tzip `"$partPath`" `".\*`" -mx0 -bso0 -bsp0"
-            if ($pack.ExitCode -ne 0) { throw 'Repacking failure.' }
+            # -mcu=on stores non-ASCII file names as UTF-8 so every reader shows them correctly.
+            $pack = Invoke-SevenZip -WorkingDirectory $tempDir `
+                -Arguments @('a', '-tzip', $partPath, '.\*', '-mx0', '-mcu=on', '-bso0', '-bsp0')
+            if ($pack.ExitCode -ne 0) {
+                $why = if ($pack.Detail) { " ($($pack.Detail))" } else { '' }
+                throw "Repacking failure.$why"
+            }
 
             # Stage 6: verify before the original is ever queued for the Recycle Bin.
-            $test = Start-Process -FilePath $PathTo7z -Wait -NoNewWindow -PassThru `
-                -ArgumentList "t `"$partPath`" -bso0 -bsp0"
+            $test = Invoke-SevenZip -Arguments @('t', $partPath, '-bso0', '-bsp0')
             if ($test.ExitCode -ne 0) { throw 'Output failed the integrity test.' }
             $zip = [System.IO.Compression.ZipFile]::OpenRead($partPath)
             try { $actualFiles = @($zip.Entries | Where-Object { $_.Name }).Count } finally { $zip.Dispose() }
@@ -509,6 +669,8 @@ try {
             Move-Item -LiteralPath $partPath -Destination $finalOutPath
 
             $finalSize = (Get-Item -LiteralPath $finalOutPath).Length
+            # Only successful archives count towards the totals, so failures cannot inflate "reclaimed".
+            $TotalOriginalBytes  += $archive.Length
             $TotalOptimizedBytes += $finalSize
             $SuccessCount++
             $SuccessfulOriginals.Add($archive.FullName)
@@ -527,6 +689,13 @@ try {
             $errMark  = if ($imageErrors.Count -gt 0) { " ${CtpYellow}($($imageErrors.Count) image errors)${Reset}" } else { '' }
             Write-Host ("${CtpGreen}[$percentage%] $IcoSuccess  SUCCESS [$(Format-Duration $archiveClock.Elapsed)]:${Reset} " +
                 "$(Split-Path -Leaf $finalOutPath) ${CtpOverlay0}($inMb MB > $outMb MB, $pctText)${Reset}$errMark`n")
+        } catch [System.OperationCanceledException] {
+            $Cancelled = $true
+            Write-Host "${CtpYellow}[!] CANCELLED: $($archive.Name) (partial output removed)${Reset}`n"
+            foreach ($leftover in $finalOutPath, $partPath) {
+                if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue }
+            }
+            break
         } catch {
             $FailCount++
             $reason = ("$_" -replace '\s+', ' ').Trim()
@@ -545,8 +714,13 @@ try {
     }
 
     # Recycle originals of successful conversions
-    if (-not $KeepOriginals -and $SuccessfulOriginals.Count -gt 0) {
-        Write-Host "${CtpYellow}[*] $IcoTrash  Moving $($SuccessfulOriginals.Count) original archive(s) to Recycle Bin...${Reset}"
+    if ($Cancelled -and $SuccessfulOriginals.Count -gt 0) {
+        Write-Host "${CtpYellow}[*] Cancelled: all originals were kept, including the $($SuccessfulOriginals.Count) already converted.${Reset}"
+    }
+    if (-not $KeepOriginals -and -not $Cancelled -and $SuccessfulOriginals.Count -gt 0) {
+        if (-not $Compact) {   # compact mode reports the outcome once, in the summary
+            Write-Host "${CtpYellow}[*] $IcoTrash  Moving $($SuccessfulOriginals.Count) original archive(s) to Recycle Bin...${Reset}"
+        }
         foreach ($original in $SuccessfulOriginals) {
             # No Recycle Bin on network or removable drives: a "recycle" there is a permanent delete.
             if (-not (Test-RecycleBinSupported -Path $original)) {
@@ -568,5 +742,6 @@ try {
     Write-ComicDietSummary
 }
 
+if ($Cancelled) { exit 2 }
 if ($FailCount -gt 0) { exit 1 }
 exit 0

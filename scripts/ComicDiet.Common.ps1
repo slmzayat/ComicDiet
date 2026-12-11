@@ -8,6 +8,9 @@
     This file only defines variables and functions; it has no side effects.
 #>
 
+# Release version. Keep in step with CHANGELOG.md and the git tag.
+$script:ComicDietVersion = '1.2.0'
+
 # Catppuccin Mocha palette as 24-bit ANSI escapes.
 # https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md
 $script:Esc          = [char]27
@@ -119,6 +122,23 @@ function Read-YesNo {
     Write-Host "${Prefix}${CtpText}${Prompt}${Reset} ${CtpOverlay0}(y/N)${Reset} " -NoNewline
     $answer = $Host.UI.ReadLine()
     return [bool]($answer -match '^\s*[Yy]')
+}
+
+function Get-FreeSpace {
+    <#
+    .SYNOPSIS
+        Free bytes on the drive holding Path, or $null when it cannot be told (for example a UNC path).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    try {
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
+        if ($root.StartsWith('\\')) { return $null }
+        return [System.IO.DriveInfo]::new($root).AvailableFreeSpace
+    } catch {
+        return $null
+    }
 }
 
 function Test-RecycleBinSupported {

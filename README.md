@@ -16,7 +16,7 @@ Double-click **`Install.bat`** in the cloned folder. Setup is safe to re-run and
 
 ## Use
 
-Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside the source. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep Originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. On network shares and removable drives, which have no Recycle Bin, originals are always kept.
+Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside each source folder, mirroring its subfolders. **Cancel** stops cleanly and keeps every original. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep Originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. On network shares and removable drives, which have no Recycle Bin, originals are always kept.
 
 ## What it does to images
 
@@ -42,8 +42,9 @@ pwsh -File scripts\ComicDiet-CLI.ps1 -Source "C:\Comics\Unread"
 | `-KeepOriginals` | Do not recycle the originals. |
 | `-PathTo7z` | Path to `7z.exe`. Default: auto-detected. |
 | `-PathToCjpegli` | Path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
+| `-TempRoot` | Working folder (needs about 2x the largest archive free). Default: `scripts\Temp`. |
 
-Exit code is `0` if every archive succeeded and `1` if any failed. Failures are logged to `ComicDiet_Errors.log` in the output folder.
+Exit code is `0` if every archive succeeded, `1` if any failed and `2` if cancelled. Failures are logged to `ComicDiet_Errors.log` in the output folder.
 
 ## Uninstall
 

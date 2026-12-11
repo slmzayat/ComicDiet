@@ -60,6 +60,7 @@ $ScriptDir          = $PSScriptRoot
 $CliScript          = Join-Path $ScriptDir "ComicDiet-CLI.ps1"
 $SupportedExts      = @(".cbr", ".cbz", ".cb7", ".cbt")  # mirrors ComicDiet-CLI.ps1
 $script:SelectedItems = @()   # holds validated paths (folders and/or files)
+$script:IsRunning     = $false
 
 function Test-SupportedSource([string]$path) {
     # Folders are always accepted; files only with a supported archive extension.
@@ -86,8 +87,9 @@ $installed = [System.Drawing.Text.InstalledFontCollection]::new().Families.Name
 $monoFace  = if ("Cascadia Mono" -in $installed) { "Cascadia Mono" } else { "Consolas" }
 $FontUI    = [System.Drawing.Font]::new("Segoe UI",  9)
 $FontUIB   = [System.Drawing.Font]::new("Segoe UI",  9, [System.Drawing.FontStyle]::Bold)
-$FontMono  = [System.Drawing.Font]::new($monoFace,   9)
-$FontMonoS = [System.Drawing.Font]::new($monoFace,   8)
+# Cascadia Mono (Consolas if it is not installed), regular weight, for the path box and log.
+$FontMono  = [System.Drawing.Font]::new($monoFace, 10, [System.Drawing.FontStyle]::Regular)
+$FontMonoS = [System.Drawing.Font]::new($monoFace, 10, [System.Drawing.FontStyle]::Regular)
 $FontSmall = [System.Drawing.Font]::new("Segoe UI",  8)
 
 # -------------------------------------------------------------------------
@@ -126,6 +128,7 @@ function Initialize-FlatButton([System.Windows.Forms.Button]$Button, $Hover, $Pr
 # entry-point (drag-drop, browse, typed path) to keep state consistent.
 # -------------------------------------------------------------------------
 function Sync-Selection([string[]]$items) {
+    if ($script:IsRunning) { return }   # the selection is locked while a run is in progress
     $script:SelectedItems = @($items | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     $count = $script:SelectedItems.Count
 
@@ -138,7 +141,13 @@ function Sync-Selection([string[]]$items) {
     }
 
     if ($count -eq 1) {
-        $TxtSource.Text        = $script:SelectedItems[0]
+        # Only touch the box when the text really changes, so typing is not disturbed.
+        # Caret at the end: no blue select-all, and the file name (the useful part) stays visible.
+        if ($TxtSource.Text -ne $script:SelectedItems[0]) {
+            $TxtSource.Text           = $script:SelectedItems[0]
+            $TxtSource.SelectionStart = $TxtSource.TextLength
+            $TxtSource.SelectionLength = 0
+        }
         $name = [System.IO.Path]::GetFileName($script:SelectedItems[0])
         $StatusLabel.ForeColor = $ClrSky
         $StatusLabel.Text      = "Source: $name"
@@ -155,7 +164,7 @@ function Sync-Selection([string[]]$items) {
 # Form
 # -------------------------------------------------------------------------
 $Form                 = [System.Windows.Forms.Form]::new()
-$Form.Text            = "ComicDiet"
+$Form.Text            = "ComicDiet $ComicDietVersion"
 $Form.Size            = [System.Drawing.Size]::new(800, 560)
 $Form.MinimumSize     = [System.Drawing.Size]::new(660, 440)
 $Form.StartPosition   = "CenterScreen"
@@ -182,7 +191,7 @@ public static class NativeIcon {
 
 try {
     $customIco = Join-Path $PSScriptRoot "ComicDiet.ico"
-    if (Test-Path $customIco) {
+    if (Test-Path -LiteralPath $customIco) {
         $Form.Icon = [System.Drawing.Icon]::new($customIco)
     } else {
         $imgRes = Join-Path $env:SystemRoot "System32\imageres.dll"
@@ -250,8 +259,8 @@ function Show-SavingsTotal {
         $StatusLifetime.ToolTipText = "Savings are added here after each converted comic."
         return
     }
-    $StatusLifetime.Text        = "Lifetime saved: $(Format-ByteSize $s.SavedBytes) across $($s.Archives) $(if ($s.Archives -eq 1) { 'comic' } else { 'comics' })"
-    $StatusLifetime.ToolTipText = "Since $($s.Since): $(Format-ByteSize $s.OriginalBytes) became $(Format-ByteSize $s.OptimizedBytes).`nHistory file: $(Get-HistoryPath)"
+    $StatusLifetime.Text        = "Lifetime saved: $(Format-ByteSize $s.SavedBytes)"
+    $StatusLifetime.ToolTipText = "$($s.Archives) $(if ($s.Archives -eq 1) { 'comic' } else { 'comics' }) since $($s.Since): $(Format-ByteSize $s.OriginalBytes) became $(Format-ByteSize $s.OptimizedBytes).`nHistory file: $(Get-HistoryPath)"
 }
 
 $StatusStrip.Items.AddRange(@($StatusLabel, $StatusLifetime, $StatusTime))
@@ -261,7 +270,7 @@ $StatusStrip.Items.AddRange(@($StatusLabel, $StatusLifetime, $StatusTime))
 # -------------------------------------------------------------------------
 $PanelTop           = [System.Windows.Forms.Panel]::new()
 $PanelTop.Dock      = "Top"
-$PanelTop.Height    = 52
+$PanelTop.Height    = 68
 $PanelTop.BackColor = $ClrBase
 
 $LblTitle           = [System.Windows.Forms.Label]::new()
@@ -271,14 +280,69 @@ $LblTitle.ForeColor = $ClrMauve
 $LblTitle.AutoSize  = $true
 $LblTitle.Location  = [System.Drawing.Point]::new(16 - 5, 8)   # -5: bold 18pt text has a built-in left bearing
 
-$LblSub             = [System.Windows.Forms.Label]::new()
-$LblSub.Text        = "Comic Archive Optimizer"
-$LblSub.Font        = $FontUI
-$LblSub.ForeColor   = $ClrSubtext0
-$LblSub.AutoSize    = $true
-$LblSub.Location    = [System.Drawing.Point]::new($LblTitle.Left + $LblTitle.PreferredWidth + 14, 21)   # baseline-aligned with the title
+$LblDesc            = [System.Windows.Forms.Label]::new()
+$LblDesc.Text       = "Shrinks comic archives. Same look, smaller files."
+$LblDesc.Font       = $FontSmall
+$LblDesc.ForeColor  = $ClrSubtext0
+$LblDesc.AutoSize   = $true
+$LblDesc.Location   = [System.Drawing.Point]::new(16 - 3, 46)
 
-$PanelTop.Controls.AddRange(@($LblTitle, $LblSub))
+function Open-External([string]$Target) {
+    try {
+        [System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{ FileName = $Target; UseShellExecute = $true }) | Out-Null
+    } catch {
+        $StatusLabel.ForeColor = $ClrYellow
+        $StatusLabel.Text      = "Could not open: $Target"
+    }
+}
+
+function Get-HeaderLink([string]$Text) {
+    $l = [System.Windows.Forms.LinkLabel]::new()
+    $l.Text                = $Text
+    $l.Font                = $FontSmall
+    $l.AutoSize            = $true
+    $l.LinkBehavior        = "HoverUnderline"
+    $l.LinkColor           = $ClrLavender
+    $l.ActiveLinkColor     = $ClrMauve
+    $l.VisitedLinkColor    = $ClrLavender
+    $l.BackColor           = $ClrBase
+    $l.Cursor              = "Hand"
+    return $l
+}
+
+# Project page (opens in the default browser) and the changelog that ships with the app.
+$LnkGitHub = Get-HeaderLink "GitHub"
+$Tips.SetToolTip($LnkGitHub, "https://github.com/slmzayat/ComicDiet")
+$LnkGitHub.Add_LinkClicked({ Open-External "https://github.com/slmzayat/ComicDiet" })
+
+$ChangelogPath = Join-Path (Split-Path -Path $ScriptDir -Parent) "CHANGELOG.md"
+$LnkChangelog  = Get-HeaderLink "Changelog"
+$Tips.SetToolTip($LnkChangelog, $ChangelogPath)
+# Notepad, not the shell default: a fresh Windows has no app registered for .md.
+$LnkChangelog.Add_LinkClicked({
+    if (Test-Path -LiteralPath $ChangelogPath -PathType Leaf) {
+        Start-Process -FilePath notepad.exe -ArgumentList "`"$ChangelogPath`""
+    } else {
+        $StatusLabel.ForeColor = $ClrYellow
+        $StatusLabel.Text      = "CHANGELOG.md not found."
+    }
+})
+$LnkChangelog.Visible = (Test-Path -LiteralPath $ChangelogPath -PathType Leaf)
+
+# Same 16px right margin as Browse and Optimize; baseline-aligned with the description.
+# PreferredWidth, not Width: an AutoSize label has not measured itself yet when this first runs.
+function Sync-HeaderLayout {
+    $right = $PanelTop.ClientSize.Width - 16
+    if ($LnkChangelog.Visible) {
+        $LnkChangelog.Location = [System.Drawing.Point]::new($right - $LnkChangelog.PreferredWidth, 46)
+        $right = $LnkChangelog.Left - 14
+    }
+    $LnkGitHub.Location = [System.Drawing.Point]::new($right - $LnkGitHub.PreferredWidth, 46)
+}
+$PanelTop.Add_Resize({ Sync-HeaderLayout })
+
+$PanelTop.Controls.AddRange(@($LblTitle, $LblDesc, $LnkGitHub, $LnkChangelog))
+Sync-HeaderLayout
 
 # -------------------------------------------------------------------------
 # Source folder row
@@ -287,7 +351,7 @@ $PanelTop.Controls.AddRange(@($LblTitle, $LblSub))
 # -------------------------------------------------------------------------
 $PanelFolder           = [System.Windows.Forms.Panel]::new()
 $PanelFolder.Dock      = "Top"
-$PanelFolder.Height    = 72
+$PanelFolder.Height    = 62
 $PanelFolder.BackColor = $ClrBase
 $PanelFolder.Padding   = [System.Windows.Forms.Padding]::new(16, 6, 16, 4)
 
@@ -325,15 +389,11 @@ $BtnBrowse.Cursor           = "Hand"
 $Tips.SetToolTip($BtnBrowse, "Open folder picker")
 Initialize-FlatButton -Button $BtnBrowse -Hover $ClrSurface1 -Pressed $ClrOverlay0
 
-$LblHelper                  = [System.Windows.Forms.Label]::new()
-$LblHelper.Text             = "Optimized archives are saved to an 'Optimized Comics' subfolder inside the source."
-$LblHelper.Font             = $FontSmall
-$LblHelper.ForeColor        = $ClrSubtext0
-$LblHelper.AutoSize         = $true
-$LblHelper.Location         = [System.Drawing.Point]::new(16 - 3, 54)
+$Tips.SetToolTip($TxtSource, "Optimized archives are saved to an 'Optimized Comics' subfolder inside the source.")
 
 # Folder picker (option A: Browse stays folder-only; files via drag-and-drop)
 $BtnBrowse.Add_Click({
+    if ($script:IsRunning) { return }
     $dlg = [System.Windows.Forms.FolderBrowserDialog]::new()
     $dlg.Description = "Select the folder containing comic archives"
     if ($script:SelectedItems.Count -eq 1 -and (Test-Path -LiteralPath $script:SelectedItems[0] -PathType Container)) {
@@ -347,7 +407,9 @@ $BtnBrowse.Add_Click({
 # TextChanged: validate typed or pasted paths.
 # Skips validation when text is our own display string ("N archives selected").
 $TxtSource.Add_TextChanged({
-    $val = $TxtSource.Text.Trim()
+    if ($script:IsRunning) { return }
+    # "Copy as path" in Explorer wraps the path in quotes; accept that.
+    $val = $TxtSource.Text.Trim().Trim('"')
     if (-not $val -or $val -match "^\d+ archives selected$") { return }
     if (Test-SupportedSource $val) {
         Sync-Selection @($val)
@@ -367,7 +429,8 @@ function Sync-BrowseLayout {
 }
 $PanelFolder.Add_Resize({ Sync-BrowseLayout })
 
-$PanelFolder.Controls.AddRange(@($LblSourceCaption, $TxtSource, $BtnBrowse, $LblHelper))
+# First added = frontmost: the box must sit above the caption, whose bounds overlap its top border.
+$PanelFolder.Controls.AddRange(@($TxtSource, $BtnBrowse, $LblSourceCaption))
 
 # -------------------------------------------------------------------------
 # Options row  (checkboxes grouped left)
@@ -379,7 +442,7 @@ $PanelOpts.BackColor = $ClrBase
 $PanelOpts.Padding   = [System.Windows.Forms.Padding]::new(16, 4, 16, 4)
 
 $ChkKeepOriginals            = [System.Windows.Forms.CheckBox]::new()
-$ChkKeepOriginals.Text       = "Keep originals (otherwise moved to the Recycle Bin)"
+$ChkKeepOriginals.Text       = "Keep originals"
 $ChkKeepOriginals.ForeColor  = $ClrText
 $ChkKeepOriginals.AutoSize   = $true
 $ChkKeepOriginals.Location   = [System.Drawing.Point]::new(16, 7)
@@ -444,10 +507,29 @@ $BtnOpen.Add_Click({
     }
 })
 
-# Right-align to match Browse button's right edge
-$PanelButtons.Add_Resize({ $BtnRun.Left = $PanelButtons.Width - 16 - $BtnRun.Width })
+# Shown only while a run is active; asks the CLI to stop cleanly.
+$BtnCancel              = [System.Windows.Forms.Button]::new()
+$BtnCancel.Text         = "Cancel"
+$BtnCancel.Font         = $FontUI
+$BtnCancel.BackColor    = $ClrSurface0
+$BtnCancel.ForeColor    = $ClrText
+$BtnCancel.FlatStyle    = "Flat"
+$BtnCancel.FlatAppearance.BorderColor = $ClrRed
+$BtnCancel.Height       = 32
+$BtnCancel.Width        = 90
+$BtnCancel.Location     = [System.Drawing.Point]::new(526, 6)
+$BtnCancel.Cursor       = "Hand"
+$BtnCancel.Visible      = $false
+Initialize-FlatButton -Button $BtnCancel -Hover $ClrSurface1 -Pressed $ClrOverlay0
+$Tips.SetToolTip($BtnCancel, "Stop after the current step. Nothing is deleted and no half-written files are left.")
 
-$PanelButtons.Controls.AddRange(@($BtnOpen, $BtnRun))
+# Right-align to match Browse button's right edge
+$PanelButtons.Add_Resize({
+    $BtnRun.Left    = $PanelButtons.Width - 16 - $BtnRun.Width
+    $BtnCancel.Left = $BtnRun.Left - 8 - $BtnCancel.Width
+})
+
+$PanelButtons.Controls.AddRange(@($BtnOpen, $BtnCancel, $BtnRun))
 
 # -------------------------------------------------------------------------
 # Progress bar (thin marquee, shown only while running)
@@ -491,6 +573,7 @@ $BtnClear.Cursor          = "Hand"
 Initialize-FlatButton -Button $BtnClear -Hover $ClrSurface1 -Pressed $ClrOverlay0
 $BtnClear.Enabled         = $false   # disabled until log has content
 $BtnClear.Add_Click({ $TxtLog.Clear(); $BtnClear.Enabled = $false })
+$BtnCancel.Add_Click({ Request-Cancel })
 
 $PanelLogHeader.Add_Resize({ $BtnClear.Left = $PanelLogHeader.Width - 80 - 16 })   # same 16px right margin as Browse and Optimize
 $PanelLogHeader.Controls.AddRange(@($LblLogHeader, $BtnClear))
@@ -530,6 +613,7 @@ function Show-DropHighlight([bool]$On) {
 $DropAction = {
     param($s, $e)
     Show-DropHighlight $false
+    if ($script:IsRunning) { return }
     if (-not $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { return }
 
     $dropped = $e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
@@ -548,7 +632,7 @@ $DropAction = {
 }
 $DragEnterAction = {
     param($s, $e)
-    $accepts  = $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)
+    $accepts  = (-not $script:IsRunning) -and $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)
     $e.Effect = if ($accepts) { [System.Windows.Forms.DragDropEffects]::Copy } else { [System.Windows.Forms.DragDropEffects]::None }
     Show-DropHighlight $accepts
 }
@@ -570,14 +654,17 @@ function Add-LogLine([string]$raw) {
     $line = $AnsiRx.Replace($raw, "").TrimEnd()
     if (-not $line) { return }
 
-    # The CLI header prints " Output      : <folder>"; remember it for the Open button.
-    if ($line -match '^\s*Output\s+:\s+(?<dir>.+)$') { $script:OutputDir = $Matches['dir'].Trim() }
-
-    # Pick the batch-summary figures out of the CLI output for the status bar.
-    if     ($line -match '^\s*Succeeded\s*:\s*(\d+)\s*$')                  { $script:RunStats.Succeeded = [int]$Matches[1] }
-    elseif ($line -match '^\s*Failed\s*:\s*(\d+)\s*$')                     { $script:RunStats.Failed    = [int]$Matches[1] }
-    elseif ($line -match '^\s*Space Reclaimed\s*:\s*(-?[\d.]+)\s*MB\s*$')  { $script:RunStats.SavedMb   = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) }
-    elseif ($line -match '^\s*Total Reduction\s*:\s*(-?[\d.]+)\s*%\s*$')   { $script:RunStats.Percent   = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) }
+    # The CLI ends with one structured line (-EmitSummary); the status bar and the
+    # Open button use it instead of scraping the human-readable summary.
+    if ($line.StartsWith('@@SUMMARY@@ ')) {
+        try {
+            $script:RunStats = $line.Substring(12) | ConvertFrom-Json -AsHashtable
+            if ($script:RunStats.outputDir) { $script:OutputDir = [string]$script:RunStats.outputDir }
+        } catch {
+            Write-Verbose "Unreadable summary line: $_"
+        }
+        return
+    }
 
     $color = $ClrText
     if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen  }
@@ -634,10 +721,42 @@ function Receive-ProcessOutput {
 }
 
 function Clear-TempSourceFile {
-    if ($script:TempSourceFile -and (Test-Path -LiteralPath $script:TempSourceFile)) {
-        Remove-Item -LiteralPath $script:TempSourceFile -Force -ErrorAction SilentlyContinue
+    foreach ($f in $script:TempSourceFile, $script:CancelFile) {
+        if ($f -and (Test-Path -LiteralPath $f)) {
+            Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        }
     }
     $script:TempSourceFile = $null
+    $script:CancelFile     = $null
+}
+
+# Locks the inputs while a run is active so the selection cannot change under it
+# and a second run cannot be started.
+function Show-RunningState([bool]$On) {
+    $script:IsRunning        = $On
+    $TxtSource.ReadOnly      = $On
+    $BtnBrowse.Enabled       = -not $On
+    $ChkKeepOriginals.Enabled = -not $On
+    $BtnCancel.Visible       = $On
+    $BtnCancel.Enabled       = $On
+    $ProgressBar.Visible     = $On
+}
+
+# Asks the CLI to stop at its next checkpoint (it cleans up after itself); the poll
+# timer force-kills it if it has not exited after a grace period.
+function Request-Cancel {
+    if ($null -eq $script:Proc -or $script:CancelRequested) { return }
+    $script:CancelRequested = $true
+    $script:CancelAt        = [datetime]::Now
+    $BtnCancel.Enabled      = $false
+    $StatusLabel.ForeColor  = $ClrYellow
+    $StatusLabel.Text       = "Cancelling... finishing the current step. Nothing is deleted."
+    try {
+        New-Item -ItemType File -Path $script:CancelFile -Force | Out-Null
+    } catch {
+        Write-Verbose "Could not create cancel file: $_"
+        try { $script:Proc.Kill($true) } catch { Write-Verbose "Kill failed: $_" }
+    }
 }
 
 function Close-PollTimer {
@@ -656,14 +775,14 @@ function Complete-Run {
     $script:Pumps = @()
     Clear-TempSourceFile
 
-    $ProgressBar.Visible = $false
-    $BtnRun.Enabled      = $true
+    Show-RunningState $false
+    $BtnRun.Enabled      = ($script:SelectedItems.Count -gt 0)
     $BtnRun.Text         = "Optimize Comics"
     $BtnOpen.Visible     = [bool]($script:OutputDir -and (Test-Path -LiteralPath $script:OutputDir -PathType Container))
 
     if ($null -ne $script:StartTime) {
         $total = [datetime]::Now - $script:StartTime
-        $StatusTime.Text = "Finished in $([math]::Floor($total.TotalMinutes))m$($total.Seconds.ToString('00'))s"
+        $StatusTime.Text = "Finished in $(Format-Duration $total)"
     }
 
     Show-SavingsTotal
@@ -672,21 +791,24 @@ function Complete-Run {
     # message when the summary never printed (for example the run was killed).
     $rs = $script:RunStats
     $detail = ''
-    if ($rs.ContainsKey('Succeeded') -and $rs.ContainsKey('SavedMb')) {
-        $savedBytes = $rs.SavedMb * 1MB
+    if ($rs.ContainsKey('succeeded') -and $rs.ContainsKey('savedBytes')) {
+        $savedBytes = [double]$rs.savedBytes
         $detail = if ($savedBytes -gt 0) {
-            "$($rs.Succeeded) converted, $(Format-ByteSize $savedBytes) saved ($($rs.Percent)%)"
+            "$($rs.succeeded) converted, $(Format-ByteSize $savedBytes) saved ($($rs.percent)%)"
         } else {
-            "$($rs.Succeeded) converted, no space saved"
+            "$($rs.succeeded) converted, no space saved"
         }
     }
 
-    if ($exitCode -eq 0) {
+    if ($script:CancelRequested -or $exitCode -eq 2) {
+        $StatusLabel.ForeColor = $ClrYellow
+        $StatusLabel.Text      = if ($detail) { "Cancelled. $detail. All originals were kept." } else { "Cancelled. All originals were kept." }
+    } elseif ($exitCode -eq 0) {
         $StatusLabel.ForeColor = $ClrGreen
         $StatusLabel.Text      = if ($detail) { "Done: $detail" } else { "Done." }
     } else {
         $StatusLabel.ForeColor = $ClrRed
-        $failed = if ($rs.ContainsKey('Failed')) { "$($rs.Failed) failed" } else { "errors (exit code $exitCode)" }
+        $failed = if ($rs.ContainsKey('failed')) { "$($rs.failed) failed" } else { "errors (exit code $exitCode)" }
         $StatusLabel.Text      = if ($detail) { "Finished with $failed; $detail. See the log." } else { "Finished with $failed. See the log." }
     }
 }
@@ -718,9 +840,12 @@ $BtnRun.Add_Click({
         return
     }
 
+    $script:CancelFile      = Join-Path ([System.IO.Path]::GetTempPath()) "ComicDiet_Cancel_$([guid]::NewGuid()).flag"
+    $script:CancelRequested = $false
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new($pwshExe)
     foreach ($arg in "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $CliScript,
-                     "-SourceListFile", $script:TempSourceFile) {
+                     "-SourceListFile", $script:TempSourceFile, "-EmitSummary", "-Compact", "-CancelFile", $script:CancelFile) {
         $psi.ArgumentList.Add($arg)
     }
     if ($ChkKeepOriginals.Checked) { $psi.ArgumentList.Add("-KeepOriginals") }
@@ -734,7 +859,7 @@ $BtnRun.Add_Click({
     $BtnRun.Enabled        = $false
     $BtnRun.Text           = "Optimizing..."
     $BtnClear.Enabled      = $true
-    $ProgressBar.Visible   = $true
+    Show-RunningState $true
     $StatusLabel.ForeColor = $ClrSky
     $StatusLabel.Text      = "Optimizing..."
     $StatusTime.Text       = ""
@@ -742,10 +867,6 @@ $BtnRun.Add_Click({
     $script:OutputDir      = $null
     $script:RunStats       = @{}
     $TxtLog.Clear()
-
-    $summary = if ($script:SelectedItems.Count -eq 1) { $script:SelectedItems[0] } else { "$($script:SelectedItems.Count) items" }
-    Add-LogLine ">> Starting optimization for: $summary"
-    Add-LogLine ""
 
     try {
         $script:StartTime = [datetime]::Now
@@ -756,7 +877,7 @@ $BtnRun.Add_Click({
         )
     } catch {
         Clear-TempSourceFile
-        $ProgressBar.Visible   = $false
+        Show-RunningState $false
         $BtnRun.Enabled        = $true
         $BtnRun.Text           = "Optimize Comics"
         $StatusLabel.ForeColor = $ClrRed
@@ -770,9 +891,15 @@ $BtnRun.Add_Click({
         if ($null -eq $script:Proc) { Close-PollTimer; return }
 
         $elapsed = [datetime]::Now - $script:StartTime
-        $StatusTime.Text = "Elapsed: $([math]::Floor($elapsed.TotalMinutes))m$($elapsed.Seconds.ToString('00'))s"
+        $StatusTime.Text = "Elapsed: $(Format-Duration $elapsed)"
 
         Receive-ProcessOutput
+
+        # Grace period over: the CLI did not stop by itself, so end it.
+        if ($script:CancelRequested -and -not $script:Proc.HasExited -and
+            ([datetime]::Now - $script:CancelAt).TotalSeconds -gt 30) {
+            try { $script:Proc.Kill($true) } catch { Write-Verbose "Kill failed: $_" }
+        }
 
         # Finished only when the process has exited AND both output streams are drained.
         $drained = -not ($script:Pumps | Where-Object { $null -ne $_.Task })
@@ -798,6 +925,7 @@ $Form.Controls.Add($StatusStrip)
 # Startup: dependency check
 # -------------------------------------------------------------------------
 $Form.Add_Shown({
+    Sync-HeaderLayout
     Show-SavingsTotal
     $missing = @()
     if (-not (Find-SevenZip))                                                          { $missing += "7-Zip"       }
@@ -840,8 +968,12 @@ $Form.Add_FormClosing({
             $e.Cancel = $true
             return
         }
-        # Kill the whole tree so no cjpegli/7z workers keep running after the window is gone.
-        try { $script:Proc.Kill($true) } catch { Write-Verbose "Kill failed: $_" }
+        # Ask the CLI to stop and clean up; kill the whole tree if it has not exited in a few
+        # seconds so no cjpegli/7z workers keep running after the window is gone.
+        try {
+            if ($script:CancelFile) { New-Item -ItemType File -Path $script:CancelFile -Force | Out-Null }
+            if (-not $script:Proc.WaitForExit(8000)) { $script:Proc.Kill($true) }
+        } catch { Write-Verbose "Stop failed: $_" }
     }
     Close-PollTimer
     Clear-TempSourceFile

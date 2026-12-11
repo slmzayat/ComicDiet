@@ -224,6 +224,15 @@ function Test-ZipContainsEntry {
     }
 }
 
+function Get-PinnedCjpegliHash {
+    <# SHA-256 values of known-good cjpegli.exe builds, from scripts\cjpegli.sha256. #>
+    $file = Join-Path $ScriptDir 'cjpegli.sha256'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @() }
+    foreach ($line in Get-Content -LiteralPath $file) {
+        if ($line -match '^\s*(?<hex>[0-9a-fA-F]{64})\b') { $Matches['hex'].ToUpperInvariant() }
+    }
+}
+
 function Install-Cjpegli {
     param([Parameter(Mandatory)][string]$Destination)
 
@@ -260,13 +269,15 @@ function Install-Cjpegli {
             $digestProp = $asset.PSObject.Properties['digest']
             $digest     = if ($digestProp) { [string]$digestProp.Value } else { '' }
             $zipHash    = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+            $digestOk   = $false
             if ($digest -match '^sha256:(?<hex>[0-9a-fA-F]{64})$') {
                 if ($zipHash -ne $Matches['hex']) {
                     throw "SHA-256 mismatch for $($asset.name): expected $($Matches['hex']), got $zipHash."
                 }
+                $digestOk = $true
                 Write-Step -Level OK -Label 'Download verified' -Detail "SHA-256 matches GitHub's published digest"
             } else {
-                Write-Step -Level Warn -Label 'No published digest' -Detail "Zip SHA-256: $zipHash"
+                Write-Step -Level Warn -Label 'No published digest' -Detail "Zip SHA-256: $zipHash (the exe must match the pinned list instead)"
             }
 
             Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -286,6 +297,18 @@ function Install-Cjpegli {
         }
 
         $exeHash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
+        $pinned  = $exeHash -in (Get-PinnedCjpegliHash)
+
+        # Fail closed: install only what GitHub's digest or the pinned list vouches for.
+        if (-not $digestOk -and -not $pinned) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            throw "Could not verify cjpegli.exe from $tag (no published digest and the SHA-256 $exeHash is not in scripts\cjpegli.sha256). Nothing was installed."
+        }
+        if ($pinned) {
+            Write-Step -Level OK -Label 'Pinned hash' -Detail 'cjpegli.exe matches scripts\cjpegli.sha256'
+        } else {
+            Write-Step -Level Info -Label 'Not in the pinned list' -Detail 'Verified via GitHub digest only (a newer build than the pinned ones)'
+        }
         Write-Step -Level OK -Label 'cjpegli.exe installed' -Detail $Destination
         Write-Indent "Version : $tag"
         Write-Indent "SHA-256 : $exeHash"
@@ -298,8 +321,14 @@ function Install-Cjpegli {
 
 Write-Step -Level Info -Label 'Checking cjpegli.exe...'
 if (Test-Path -LiteralPath $CjpegliPath -PathType Leaf) {
-    Write-Step -Level OK -Label 'cjpegli.exe' -Detail 'Already present'
-    Write-Indent "SHA-256: $((Get-FileHash -LiteralPath $CjpegliPath -Algorithm SHA256).Hash)"
+    $presentHash = (Get-FileHash -LiteralPath $CjpegliPath -Algorithm SHA256).Hash
+    if ($presentHash -in (Get-PinnedCjpegliHash)) {
+        Write-Step -Level OK -Label 'cjpegli.exe' -Detail 'Already present, matches the pinned hash'
+    } else {
+        Write-Step -Level Warn -Label 'cjpegli.exe' -Detail 'Present but NOT in scripts\cjpegli.sha256 (unverified or modified)'
+        Write-Indent 'Delete it and re-run setup to download a verified copy.'
+    }
+    Write-Indent "SHA-256: $presentHash"
     Write-Indent 'To upgrade, delete cjpegli.exe and re-run setup.'
 } else {
     try {
@@ -402,7 +431,9 @@ if (Read-YesNo -Prompt 'Create a Desktop shortcut for ComicDiet?') {
 # -------------------------------------------------------------------------
 if (Test-Path -LiteralPath $UninstallBat) {
     try {
-        Save-Shortcut -Path $UninstallLnk -Target $UninstallBat -WorkingDirectory $RepoRoot `
+        # Working directory outside the repo: a process whose cwd is the folder blocks the
+        # uninstaller from moving that folder to the Recycle Bin.
+        Save-Shortcut -Path $UninstallLnk -Target $UninstallBat -WorkingDirectory ([System.IO.Path]::GetTempPath()) `
             -Description 'Uninstall ComicDiet' -Icon (Join-Path $env:SystemRoot 'System32\shell32.dll,31')
         Write-Step -Level OK -Label 'Uninstall shortcut created' -Detail $UninstallLnk
     } catch {

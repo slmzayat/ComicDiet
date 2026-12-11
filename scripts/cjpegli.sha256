@@ -1,0 +1,4 @@
+# SHA-256 of known-good cjpegli.exe builds (from the libjxl Windows x64 release zips).
+# setup.ps1 accepts an exe listed here even when GitHub publishes no digest for the zip.
+# To pin another build: verify it against the release page, then append its hash.
+f89af03898d066662e1715a4491ff2c81403f776cc88359020e5f7a1ea9f64c7  cjpegli.exe (the build in the maintainer's checkout, file dated 2026-02-17; verify against the libjxl release page)
