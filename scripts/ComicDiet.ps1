@@ -23,6 +23,23 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# The launchers start the GUI without a console window, so a startup error must surface
+# as a dialog instead of vanishing.
+trap {
+    [System.Windows.Forms.MessageBox]::Show("ComicDiet could not start:`n`n$_", 'ComicDiet', 'OK', 'Error') | Out-Null
+    exit 1
+}
+
+# PowerShell 7 runs DPI-aware, but this window is laid out in fixed 96-DPI pixels, so on a
+# scaled display it opened tiny with oversized text. Let Windows scale it instead. Must run
+# before the first window is created. GDI-scaled keeps text crisp; plain unaware is the fallback.
+try {
+    Add-Type -Namespace ComicDiet -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);'
+    if ([ComicDiet.Dpi]::SetThreadDpiAwarenessContext([IntPtr]-5) -eq [IntPtr]::Zero) {
+        [void][ComicDiet.Dpi]::SetThreadDpiAwarenessContext([IntPtr]-1)
+    }
+} catch { Write-Verbose "DPI scaling unavailable: $_" }
+
 # -------------------------------------------------------------------------
 # Catppuccin Mocha palette
 # Variable names follow the official Catppuccin style guide:
@@ -89,7 +106,6 @@ $FontUI    = [System.Drawing.Font]::new("Segoe UI",  9)
 $FontUIB   = [System.Drawing.Font]::new("Segoe UI",  9, [System.Drawing.FontStyle]::Bold)
 # Cascadia Mono (Consolas if it is not installed), regular weight, for the path box and log.
 $FontMono  = [System.Drawing.Font]::new($monoFace, 10, [System.Drawing.FontStyle]::Regular)
-$FontMonoS = [System.Drawing.Font]::new($monoFace, 10, [System.Drawing.FontStyle]::Regular)
 $FontSmall = [System.Drawing.Font]::new("Segoe UI",  8)
 
 # -------------------------------------------------------------------------
@@ -426,6 +442,19 @@ $ChkKeepOriginals.Checked    = $false  # default: originals go to the Recycle Bi
 $ChkKeepOriginals.Cursor     = "Hand"
 $Tips.SetToolTip($ChkKeepOriginals, "Leave the original archives where they are. Unticked, each original is moved to the Recycle Bin after it converts successfully.")
 
+# Disabled during a run. WinForms would draw the label embossed (white shadow), which
+# looks broken on a dark surface, so repaint it flat in the palette's disabled color.
+$ChkKeepOriginals.Add_Paint({
+    param($s, $e)
+    if ($s.Enabled) { return }
+    $glyph = [System.Windows.Forms.CheckBoxRenderer]::GetGlyphSize($e.Graphics, [System.Windows.Forms.VisualStyles.CheckBoxState]::UncheckedDisabled)
+    $rect  = [System.Drawing.Rectangle]::new($glyph.Width, 0, $s.Width - $glyph.Width, $s.Height)
+    $brush = [System.Drawing.SolidBrush]::new($s.BackColor)
+    try { $e.Graphics.FillRectangle($brush, $rect) } finally { $brush.Dispose() }
+    $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine
+    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $rect, $ClrOverlay1, $flags)
+})
+
 $PanelOpts.Controls.Add($ChkKeepOriginals)
 
 # -------------------------------------------------------------------------
@@ -569,7 +598,7 @@ $TxtLog             = [System.Windows.Forms.RichTextBox]::new()
 $TxtLog.Dock        = "Fill"
 $TxtLog.BackColor   = $ClrMantle
 $TxtLog.ForeColor   = $ClrText
-$TxtLog.Font        = $FontMonoS
+$TxtLog.Font        = $FontMono
 $TxtLog.ReadOnly    = $true
 $TxtLog.BorderStyle = "None"
 $TxtLog.ScrollBars  = "Vertical"
@@ -642,21 +671,18 @@ function Add-LogLine([string]$raw) {
         return
     }
 
+    # Matches the CLI's -Compact output (the only mode the GUI runs).
     $color = $ClrText
-    if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen  }
-    elseif ($line -match "XX\s+FAILED")                      { $color = $ClrRed    }
-    elseif ($line -match ">>\s+EXTRACTING")                  { $color = $ClrPeach }
-    elseif ($line -match "\*\*\s+OPTIMIZING")                { $color = $ClrSky   }
+    if     ($line -match "OK\s+SUCCESS")                     { $color = $ClrGreen    }
+    elseif ($line -match "XX\s+FAILED")                      { $color = $ClrRed      }
+    elseif ($line -match ">>\s+EXTRACTING")                  { $color = $ClrPeach    }
+    elseif ($line -match "\*\*\s+OPTIMIZING")                { $color = $ClrSky      }
     elseif ($line -match "##\s+REPACKING")                   { $color = $ClrLavender }
-    elseif ($line -match "::\s+SANITIZING")                  { $color = $ClrSubtext0   }
-    elseif ($line -match "^=+$")                             { $color = $ClrMauve   }
-    elseif ($line -match "Space Reclaimed|Total Reduction|Lifetime Saved")  { $color = $ClrGreen  }
-    elseif ($line -match "~~\s+Moving")                      { $color = $ClrYellow }
-    elseif ($line -match "BATCH SUMMARY|RUN INITIALIZED")    { $color = $ClrSky   }
-    elseif ($line -match "Failed\s*:\s*0")                   { $color = $ClrSubtext0   }
-    elseif ($line -match "Failed\s*:\s*[1-9]|XX\s|error")   { $color = $ClrRed    }
-    elseif ($line -match "~~\s+INFO")                        { $color = $ClrTeal   }
-    elseif ($line -match "!!")                               { $color = $ClrYellow }
+    elseif ($line -match "::\s+SANITIZING")                  { $color = $ClrSubtext0 }
+    elseif ($line -match "^=+$")                             { $color = $ClrMauve    }
+    elseif ($line -match "~~\s+INFO")                        { $color = $ClrTeal     }
+    elseif ($line -match "XX\s|FAILED ARCHIVES|error")       { $color = $ClrRed      }
+    elseif ($line -match "~~\s|!!|^\[[!*]\]")                { $color = $ClrYellow   }
 
     $TxtLog.SelectionStart  = $TxtLog.TextLength
     $TxtLog.SelectionLength = 0
@@ -790,6 +816,10 @@ function Complete-Run {
 }
 
 $BtnRun.Add_Click({
+    # A disabled button can still be "clicked" through UI Automation (accessibility and
+    # automation tools). A second start would orphan the running CLI, so refuse it here.
+    if ($script:IsRunning -or $null -ne $script:Proc) { return }
+
     # $script:SelectedItems is the authoritative list - BtnRun is disabled when it is empty
     if ($script:SelectedItems.Count -eq 0) {
         $StatusLabel.ForeColor = $ClrYellow

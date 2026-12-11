@@ -140,16 +140,21 @@ foreach ($entry in $Source) {
         $entryOutput = Join-Path $root $OutputFolderName
         if (-not $OutputDir) { $OutputDir = $entryOutput }
         [void]$OutputRoots.Add($entryOutput)
-        $skipPrefix  = $entryOutput + [System.IO.Path]::DirectorySeparatorChar
 
-        foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File) {
-            if ($SupportedExtension.Contains($file.Extension) -and
-                -not $file.FullName.StartsWith($skipPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-                $Seen.Add($file.FullName)) {
-                $relative = [System.IO.Path]::GetRelativePath($root, $file.DirectoryName)
-                $OutputDirFor[$file.FullName] = if ($relative -eq '.') { $entryOutput } else { Join-Path $entryOutput $relative }
-                $Archives.Add($file)
-            }
+        # An unreadable subfolder is reported and skipped instead of aborting the whole run.
+        $found = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable scanErrors)
+        foreach ($scanError in $scanErrors) {
+            Write-Host "${CtpYellow}[!] Skipping unreadable path: $($scanError.TargetObject)${Reset}"
+        }
+        foreach ($file in $found) {
+            if (-not $SupportedExtension.Contains($file.Extension)) { continue }
+            $relative = [System.IO.Path]::GetRelativePath($root, $file.DirectoryName)
+            # Skip every "Optimized Comics" folder, not just this source's own: an earlier run
+            # on a subfolder leaves one there, and its files are outputs, not originals.
+            if (($relative -split '[\\/]') -contains $OutputFolderName) { continue }
+            if (-not $Seen.Add($file.FullName)) { continue }
+            $OutputDirFor[$file.FullName] = if ($relative -eq '.') { $entryOutput } else { Join-Path $entryOutput $relative }
+            $Archives.Add($file)
         }
     } elseif (Test-Path -LiteralPath $entry -PathType Leaf) {
         $file = Get-Item -LiteralPath $entry
@@ -194,6 +199,27 @@ function Get-CleanName {
     return $BaseName.Trim()    # name was only a tag; keep something usable
 }
 
+function Get-OutputPath {
+    <# First free "<name>.cbz", "<name>_1.cbz", ... in Dir. A dry run passes Taken so it predicts the same suffixes. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [Parameter(Mandatory)][string]$Name,
+        [System.Collections.Generic.HashSet[string]]$Taken
+    )
+
+    $path = Join-Path $Dir "$Name.cbz"
+    $n    = 1
+    while ((Test-Path -LiteralPath $path) -or (Test-Path -LiteralPath "$path.part") -or
+           ($null -ne $Taken -and $Taken.Contains($path))) {
+        $path = Join-Path $Dir "${Name}_$n.cbz"
+        $n++
+    }
+    if ($null -ne $Taken) { [void]$Taken.Add($path) }
+    return $path
+}
+
 # --- Concurrency (scales to the host; no artificial ceiling) -------------------
 $ramMb         = [System.GC]::GetGCMemoryInfo().TotalAvailableMemoryBytes / 1MB
 $ThrottleLimit = [int][math]::Max(1, [math]::Min([math]::Floor($ramMb / 500),
@@ -207,12 +233,13 @@ if ($DryRun) {
     if ($KeepOriginals) {
         Write-Host "${CtpOverlay0}[*] Originals would be preserved (-KeepOriginals).${Reset}"
     } else {
-        Write-Host "${CtpYellow}[*] Originals would be moved to Recycle Bin upon successful conversion (kept on network/removable drives).${Reset}"
+        Write-Host "${CtpYellow}[*] Originals would be moved to Recycle Bin upon successful conversion (kept where the Recycle Bin is unavailable).${Reset}"
     }
     Write-Host ''
+    $planned = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($archive in $Archives) {
         Write-Host "${CtpText}IN : $($archive.FullName)${Reset}"
-        Write-Host "${CtpSky}OUT: $(Join-Path $OutputDirFor[$archive.FullName] "$(Get-CleanName $archive.BaseName).cbz")${Reset}`n"
+        Write-Host "${CtpSky}OUT: $(Get-OutputPath -Dir $OutputDirFor[$archive.FullName] -Name (Get-CleanName $archive.BaseName) -Taken $planned)${Reset}`n"
     }
     exit 0
 }
@@ -327,7 +354,13 @@ function Get-Timestamp { [datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss') }
 function Write-ErrorLog {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string[]]$Line)
-    Add-Content -LiteralPath $ErrorLogPath -Value $Line -Encoding utf8
+    # Never throws: a log that cannot be written must not abort the run or its cleanup.
+    try {
+        Add-Content -LiteralPath $ErrorLogPath -Value $Line -Encoding utf8 -ErrorAction Stop
+    } catch {
+        Write-Host "${CtpYellow}[!] Could not write the error log: $($_.Exception.Message)${Reset}"
+        foreach ($l in $Line) { Write-Host "${CtpOverlay0}    $l${Reset}" }
+    }
 }
 
 # ASCII logo (figlet "standard"). Single quotes keep backslashes literal; '' is an apostrophe.
@@ -397,7 +430,7 @@ function Write-ComicDietSummary {
             Write-Host "${CtpYellow}~~ $script:TrashCount original(s) moved to the Recycle Bin${Reset}"
         }
         if ($script:RecycleSkipped -gt 0) {
-            Write-Host "${CtpYellow}!! $script:RecycleSkipped original(s) kept (drive has no Recycle Bin)${Reset}"
+            Write-Host "${CtpYellow}!! $script:RecycleSkipped original(s) kept (no usable Recycle Bin)${Reset}"
         }
         if ($script:TrashFailures -gt 0) {
             Write-Host "${CtpRed}XX $script:TrashFailures original(s) could not be recycled${Reset}"
@@ -432,7 +465,7 @@ function Write-ComicDietSummary {
         Write-Host "${CtpYellow} Originals Recycled: $script:TrashCount (Recycle Bin)${Reset}"
     }
     if ($script:RecycleSkipped -gt 0) {
-        Write-Host "${CtpYellow} Originals Kept  : $script:RecycleSkipped (drive has no Recycle Bin)${Reset}"
+        Write-Host "${CtpYellow} Originals Kept  : $script:RecycleSkipped (no usable Recycle Bin)${Reset}"
     }
     if ($script:TrashFailures -gt 0) {
         Write-Host "${CtpRed} Recycle Failures : $script:TrashFailures${Reset}"
@@ -483,14 +516,8 @@ try {
 
         # Collision-safe output name, in this archive's own (mirrored) output folder
         $archiveOutDir = $OutputDirFor[$archive.FullName]
-        $cleanName     = Get-CleanName $archive.BaseName
-        $finalOutPath  = Join-Path $archiveOutDir "$cleanName.cbz"
-        $collision     = 1
-        while ((Test-Path -LiteralPath $finalOutPath) -or (Test-Path -LiteralPath "$finalOutPath.part")) {
-            $finalOutPath = Join-Path $archiveOutDir "${cleanName}_${collision}.cbz"
-            $collision++
-        }
-        $partPath = "$finalOutPath.part"
+        $finalOutPath  = Get-OutputPath -Dir $archiveOutDir -Name (Get-CleanName $archive.BaseName)
+        $partPath      = "$finalOutPath.part"
 
         $imageErrors = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
@@ -692,9 +719,8 @@ try {
         } catch [System.OperationCanceledException] {
             $Cancelled = $true
             Write-Host "${CtpYellow}[!] CANCELLED: $($archive.Name) (partial output removed)${Reset}`n"
-            foreach ($leftover in $finalOutPath, $partPath) {
-                if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue }
-            }
+            # Only the .part file: the finished name exists only once verified, and must stay.
+            if (Test-Path -LiteralPath $partPath) { Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue }
             break
         } catch {
             $FailCount++
@@ -702,10 +728,9 @@ try {
             $FailedArchives.Add([pscustomobject]@{ Name = $archive.Name; Reason = $reason })
             Write-ErrorLog -Line "[$(Get-Timestamp)] ARCHIVE: $($archive.FullName): $_"
             Write-Host "${CtpRed}[$percentage%] $IcoFailed  FAILED  [$(Format-Duration $archiveClock.Elapsed)]:${Reset} $($archive.Name). Check error log.`n"
-            # A half-written output is worse than none.
-            foreach ($leftover in $finalOutPath, $partPath) {
-                if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue }
-            }
+            # A half-written output is worse than none. Only the .part file: a verified .cbz is
+            # never deleted here, because its original may already be queued for the Recycle Bin.
+            if (Test-Path -LiteralPath $partPath) { Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue }
         } finally {
             if (Test-Path -LiteralPath $tempDir) {
                 Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -722,11 +747,12 @@ try {
             Write-Host "${CtpYellow}[*] $IcoTrash  Moving $($SuccessfulOriginals.Count) original archive(s) to Recycle Bin...${Reset}"
         }
         foreach ($original in $SuccessfulOriginals) {
-            # No Recycle Bin on network or removable drives: a "recycle" there is a permanent delete.
+            # Network and removable drives have no Recycle Bin, and a bin that is turned off or
+            # smaller than the file deletes it permanently. Keep the original in all those cases.
             if (-not (Test-RecycleBinSupported -Path $original)) {
                 $RecycleSkipped++
-                Write-Host "${CtpYellow}[!] Kept (no Recycle Bin on this drive): $original${Reset}"
-                Write-ErrorLog -Line "[$(Get-Timestamp)] ORIGINAL KEPT (no Recycle Bin on this drive): $original"
+                Write-Host "${CtpYellow}[!] Kept (the Recycle Bin here would delete it permanently): $original${Reset}"
+                Write-ErrorLog -Line "[$(Get-Timestamp)] ORIGINAL KEPT (no usable Recycle Bin for this file): $original"
                 continue
             }
             try {

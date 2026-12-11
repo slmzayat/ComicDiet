@@ -104,6 +104,11 @@ function Move-ToRecycleBin {
         [Parameter(Mandatory)][ValidateSet('File', 'Directory')][string]$Kind
     )
 
+    # The delete below never asks: where the Recycle Bin is missing, off or too small, it
+    # would erase the item permanently. Refuse instead and let the user decide.
+    if (-not (Test-RecycleBinSupported -Path $Path)) {
+        throw 'The Recycle Bin cannot take it here (network/removable drive, turned off, or too small), so it was left in place'
+    }
     $fs = [Microsoft.VisualBasic.FileIO.FileSystem]
     if ($Kind -eq 'File') {
         $fs::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')

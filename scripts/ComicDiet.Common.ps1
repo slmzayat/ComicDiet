@@ -28,6 +28,9 @@ $script:CtpTeal      = "$Esc[38;2;148;226;213m"  # informational
 $script:Reset        = "$Esc[0m"
 $script:Border       = '=' * 47
 
+# Recycle Bin size limit per drive root, filled on first use by Test-RecycleBinSupported.
+$script:RecycleBinLimits = @{}
+
 function Find-SevenZip {
     <#
     .SYNOPSIS
@@ -141,27 +144,73 @@ function Get-FreeSpace {
     }
 }
 
+function Get-RecycleBinLimit {
+    <#
+    .SYNOPSIS
+        Largest item, in bytes, the Recycle Bin of a local drive keeps. 0 when it is turned off.
+    .DESCRIPTION
+        Reads the per-volume Recycle Bin settings (the same ones as the Recycle Bin's
+        Properties dialog) and the NoRecycleFiles policy. A volume that was never
+        configured uses the Windows default of about 5% of the drive.
+    #>
+    [CmdletBinding()]
+    [OutputType([long])]
+    param([Parameter(Mandatory)][string]$Root)
+
+    foreach ($hive in 'HKCU:', 'HKLM:') {
+        $policy = Get-ItemProperty -LiteralPath "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -ErrorAction SilentlyContinue
+        if ($policy -and $policy.PSObject.Properties['NoRecycleFiles'] -and $policy.NoRecycleFiles -eq 1) { return [long]0 }
+    }
+
+    $drive  = $Root.TrimEnd('\')
+    $volume = Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$drive'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($volume -and $volume.DeviceID -match '\{[0-9A-Fa-f-]+\}') {
+        $key   = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$($Matches[0])"
+        $props = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($props) {
+            if ($props.PSObject.Properties['NukeOnDelete'] -and $props.NukeOnDelete -eq 1) { return [long]0 }
+            if ($props.PSObject.Properties['MaxCapacity']) { return [long]$props.MaxCapacity * 1MB }
+        }
+    }
+    return [long]([System.IO.DriveInfo]::new($Root).TotalSize * 0.05)
+}
+
 function Test-RecycleBinSupported {
     <#
     .SYNOPSIS
         $true when a delete of this path really goes to the Recycle Bin.
     .DESCRIPTION
-        Network shares (UNC or mapped) and removable drives have no Recycle Bin:
-        Windows deletes there permanently, with no error. Only fixed local drives
-        are treated as safe.
+        Windows deletes permanently, with no error, when there is no Recycle Bin
+        (network shares, removable drives), when it is turned off for the drive, and
+        when the item is larger than the bin's maximum size. All of those return $false.
+        Bytes defaults to the size of the file, or of everything in the folder.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param(
         [Parameter(Mandatory)]
-        [string]$Path
+        [string]$Path,
+
+        [long]$Bytes = -1
     )
 
     try {
         $full = [System.IO.Path]::GetFullPath($Path)
         if ($full.StartsWith('\\')) { return $false }
         $root = [System.IO.Path]::GetPathRoot($full)
-        return ([System.IO.DriveInfo]::new($root).DriveType -eq [System.IO.DriveType]::Fixed)
+        if ([System.IO.DriveInfo]::new($root).DriveType -ne [System.IO.DriveType]::Fixed) { return $false }
+
+        if ($Bytes -lt 0) {
+            $Bytes = if (Test-Path -LiteralPath $full -PathType Container) {
+                [long](Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction SilentlyContinue |
+                    Measure-Object -Property Length -Sum).Sum
+            } else {
+                (Get-Item -LiteralPath $full -Force).Length
+            }
+        }
+        # One lookup per drive per session; the settings do not change mid-run.
+        if (-not $script:RecycleBinLimits.ContainsKey($root)) { $script:RecycleBinLimits[$root] = Get-RecycleBinLimit -Root $root }
+        return ($Bytes -lt $script:RecycleBinLimits[$root])
     } catch {
         return $false
     }

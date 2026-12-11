@@ -280,6 +280,9 @@ function Install-Cjpegli {
                 Write-Step -Level Warn -Label 'No published digest' -Detail "Zip SHA-256: $zipHash (the exe must match the pinned list instead)"
             }
 
+            # Extract and verify inside the temp folder; only a verified exe is moved into place,
+            # so an interrupted setup can never leave an unverified cjpegli.exe behind.
+            $stagedExe = Join-Path $tempDir 'cjpegli.exe'
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
             try {
@@ -288,26 +291,27 @@ function Install-Cjpegli {
                     Write-Indent "$tag zip has no cjpegli.exe, trying an older release..."
                     continue
                 }
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $Destination, $true)
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stagedExe, $true)
             } finally {
                 $zip.Dispose()
             }
+
+            $exeHash = (Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash
+            $pinned  = $exeHash -in (Get-PinnedCjpegliHash)
+
+            # Fail closed: install only what GitHub's digest or the pinned list vouches for.
+            if (-not $digestOk -and -not $pinned) {
+                throw "Could not verify cjpegli.exe from $tag (no published digest and the SHA-256 $exeHash is not in scripts\cjpegli.sha256). Nothing was installed."
+            }
+            Move-Item -LiteralPath $stagedExe -Destination $Destination -Force
         } finally {
             Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        $exeHash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
-        $pinned  = $exeHash -in (Get-PinnedCjpegliHash)
-
-        # Fail closed: install only what GitHub's digest or the pinned list vouches for.
-        if (-not $digestOk -and -not $pinned) {
-            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-            throw "Could not verify cjpegli.exe from $tag (no published digest and the SHA-256 $exeHash is not in scripts\cjpegli.sha256). Nothing was installed."
-        }
         if ($pinned) {
             Write-Step -Level OK -Label 'Pinned hash' -Detail 'cjpegli.exe matches scripts\cjpegli.sha256'
         } else {
-            Write-Step -Level Info -Label 'Not in the pinned list' -Detail 'Verified via GitHub digest only (a newer build than the pinned ones)'
+            Write-Step -Level Info -Label 'Not in the pinned list' -Detail "Verified via GitHub's digest only (not listed in scripts\cjpegli.sha256)"
         }
         Write-Step -Level OK -Label 'cjpegli.exe installed' -Detail $Destination
         Write-Indent "Version : $tag"
@@ -348,7 +352,9 @@ if (Test-Path -LiteralPath $CjpegliPath -PathType Leaf) {
 # -------------------------------------------------------------------------
 Write-Host ''
 $pwshExe        = Find-PowerShell7
-$contextCommand = "`"$pwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$MainScript`" -Source `"%1`""
+# conhost --headless: the GUI opens without a console window (and without Windows Terminal).
+$conhost        = Join-Path $env:SystemRoot 'System32\conhost.exe'
+$contextCommand = "`"$conhost`" --headless `"$pwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$MainScript`" -Source `"%1`""
 $commandKey     = "$ContextKey\command"
 
 function Register-ContextMenu {
@@ -363,7 +369,7 @@ if (Test-Path -LiteralPath $ContextKey) {
     $registered = (Get-ItemProperty -LiteralPath $commandKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
     if ($registered -eq $contextCommand) {
         Write-Step -Level OK -Label 'Context menu' -Detail "Already registered ('Optimize with ComicDiet')"
-    } elseif (Read-YesNo -Prompt 'The folder right-click entry points to an old location. Update it?') {
+    } elseif (Read-YesNo -Prompt 'The folder right-click entry is out of date. Update it?') {
         try {
             Register-ContextMenu
             Write-Step -Level OK -Label 'Context menu updated'
@@ -391,7 +397,9 @@ function Save-Shortcut {
         [Parameter(Mandatory)][string]$Target,
         [Parameter(Mandatory)][string]$WorkingDirectory,
         [Parameter(Mandatory)][string]$Description,
-        [Parameter(Mandatory)][string]$Icon
+        [Parameter(Mandatory)][string]$Icon,
+
+        [ValidateSet(1, 7)][int]$WindowStyle = 1   # 1 normal, 7 minimized
     )
 
     $shell = New-Object -ComObject WScript.Shell
@@ -401,6 +409,7 @@ function Save-Shortcut {
         $link.WorkingDirectory = $WorkingDirectory
         $link.Description      = $Description
         $link.IconLocation     = $Icon
+        $link.WindowStyle      = $WindowStyle
         $link.Save()
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($link)
     } finally {
@@ -416,7 +425,7 @@ if (Read-YesNo -Prompt 'Create a Desktop shortcut for ComicDiet?') {
     try {
         $desktopLink = Join-Path ([System.Environment]::GetFolderPath('Desktop')) 'ComicDiet.lnk'
         Save-Shortcut -Path $desktopLink -Target $LauncherBat -WorkingDirectory $RepoRoot `
-            -Description 'ComicDiet - Comic Archive Optimizer' -Icon $IconLocation
+            -Description 'ComicDiet - Comic Archive Optimizer' -Icon $IconLocation -WindowStyle 7   # the launcher's own window only flashes; keep it minimized
         Write-Step -Level OK -Label 'Desktop shortcut created' -Detail $desktopLink
     } catch {
         Write-Step -Level Warn -Label 'Shortcut creation failed' -Detail "$_"

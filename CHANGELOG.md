@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - **Output mirrors the source layout**: archives in subfolders land in the matching subfolder of `Optimized Comics`, and each source gets its own `Optimized Comics` next to it. Same-named issues in different series no longer become `_1`, `_2`.
-- Quieter GUI: the log no longer repeats the logo, banner, source details or summary box (the terminal output is unchanged). The subtitle and helper line are gone, "Keep originals" has a shorter label, durations read "13s", and the lifetime figure shows just the total (count in the tooltip).
+- Quieter GUI: the log no longer repeats the logo, banner, source details or summary box (the terminal output is unchanged). The old subtitle and helper line give way to the one-line description, "Keep originals" has a shorter label, durations read "13s", and the lifetime figure shows just the total (count in the tooltip).
 - The path box and log use Cascadia Mono (Consolas if missing) at 10 pt, regular weight.
 - Filename cleanup also strips any `(<name>-Empire)` tag and `(Fan Made)`.
 - Setup fails closed: `cjpegli.exe` is installed only if GitHub's digest or the pinned list vouches for it, and it warns when an existing exe is not pinned.
@@ -26,8 +26,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A genuine page named `*_opt.jpg` could be deleted from an archive, and `x.jpg` + `x.png` in one archive could race on a shared temp file. Temp files now have a unique, tool-specific name.
 - Originals are no longer recycled unless the new `.cbz` passes `7z t` and contains the expected number of files.
 - Output is written to `name.cbz.part` and renamed only when verified; leftover `.part` files and `scripts\Temp` folders from killed runs (older than 24h) are cleaned up at startup.
-- Originals on network shares and removable drives (no Recycle Bin, so a delete would be permanent) are kept and reported.
-- The GUI could start a second run while one was active; the selection is now locked during a run.
+- Originals are kept and reported wherever a "recycle" would really be a permanent delete: network shares, removable drives, and drives whose Recycle Bin is turned off or smaller than the file. The uninstaller refuses those deletes too.
+- The GUI could start a second run while one was active, including through accessibility and automation tools that can press a disabled button. The second run orphaned the first, which then ignored Cancel and recycled its originals. The selection is now locked during a run and a second start is refused.
+- Archives inside an older `Optimized Comics` folder (left by a run on a subfolder) were optimized again and recycled.
+- A failure after an output was finalized could delete that verified `.cbz`; only `.part` files are cleaned up now.
+- An unreadable subfolder, or an error log that cannot be written, no longer aborts the whole run.
+- `-DryRun` shows the same `_1` suffixes a real run will use.
+- Setup verifies `cjpegli.exe` before moving it into place, so an interrupted setup cannot leave an unverified exe.
+- On scaled displays (125-200%) newer PowerShell 7 builds opened the window at its unscaled pixel size with oversized text. Windows now scales it, as before.
+- The GUI no longer leaves a PowerShell or Windows Terminal window open next to it. `ComicDiet.bat` and the folder right-click entry start it without a console, and a startup error shows a dialog instead. Re-run `Install.bat` to update an existing right-click entry.
 - Totals no longer count failed archives as "original size", which inflated "Space Reclaimed".
 - Uninstall could fail to recycle the ComicDiet folder because the shortcut's working directory was inside it.
 - Window icon lookup now uses `-LiteralPath` (install folders with `[brackets]`).

@@ -14,5 +14,7 @@ if not exist "%PWSH%" if /i not "%PWSH%"=="pwsh.exe" (
     exit /b 1
 )
 
-"%PWSH%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ComicDiet.ps1"
-exit /b %errorlevel%
+rem Run the GUI without a console window (conhost --headless also stops Windows
+rem Terminal from opening one) and close this window straight away.
+start "" conhost.exe --headless "%PWSH%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ComicDiet.ps1"
+exit /b 0

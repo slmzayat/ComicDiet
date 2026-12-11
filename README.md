@@ -16,7 +16,7 @@ Double-click **`Install.bat`** in the cloned folder. Setup is safe to re-run and
 
 ## Use
 
-Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside each source folder, mirroring its subfolders. **Cancel** stops cleanly and keeps every original. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep Originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. On network shares and removable drives, which have no Recycle Bin, originals are always kept.
+Double-click **`ComicDiet.bat`**, drag in a folder or archives, and click **Optimize Comics**. Results go to an `Optimized Comics` folder inside each source folder, mirroring its subfolders. **Cancel** stops cleanly and keeps every original. By default, originals are moved to the Recycle Bin after a successful conversion; tick **Keep originals** to preserve them. Each output is integrity-checked (`7z t` plus a file-count comparison) before its original is queued for recycling. Originals are always kept where a recycle would really be a permanent delete: network shares, removable drives, and drives whose Recycle Bin is turned off or too small for the file. Existing `Optimized Comics` folders are never processed again.
 
 ## What it does to images
 
@@ -43,6 +43,9 @@ pwsh -File scripts\ComicDiet-CLI.ps1 -Source "C:\Comics\Unread"
 | `-PathTo7z` | Path to `7z.exe`. Default: auto-detected. |
 | `-PathToCjpegli` | Path to `cjpegli.exe`. Default: `scripts\cjpegli.exe`. |
 | `-TempRoot` | Working folder (needs about 2x the largest archive free). Default: `scripts\Temp`. |
+| `-CancelFile` | Path of a file whose appearance stops the run cleanly (used by the GUI's **Cancel**). |
+| `-Compact` | Quiet output: no banners, and a summary that only lists failures and what happened to the originals. |
+| `-EmitSummary` | End with one machine-readable `@@SUMMARY@@ {json}` line. |
 
 Exit code is `0` if every archive succeeded, `1` if any failed and `2` if cancelled. Failures are logged to `ComicDiet_Errors.log` in the output folder.
 
